@@ -2,6 +2,7 @@
   "name": "padho",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "Padho — study timer, planner & live study groups (YPT-style) on Cloudflare Workers + D1",
   "scripts": {
     "dev": "wrangler dev",
@@ -12,7 +13,7 @@
     "db:remote": "wrangler d1 migrations apply padho-db --remote",
     "test": "node tests/integration.mjs",
     "test:integration": "node tests/integration.mjs",
-    "check": "node --check public/app.js && node --check src/worker.js && node --check tests/integration.mjs",
+    "check": "node --check public/app.js && node --check src/worker.js && node --check src/ad-unit.js && node --check tests/integration.mjs && node --check scripts/backup.mjs && node --check scripts/deploy-pages.mjs",
     "tail": "wrangler tail"
   },
   "devDependencies": {

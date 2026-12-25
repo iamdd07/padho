@@ -1,6 +1,7 @@
 // Padho — study timer, planner, trackers, live groups, avatars & ads
 // Cloudflare Worker + D1 + static assets
 import { argon2idAsync } from "@noble/hashes/argon2.js";
+import { parseAdUnitCode, normalizeAdScriptUrl } from "./ad-unit.js";
 
 const PBKDF2_ITERATIONS = 100000; // legacy hashes only — upgraded to Argon2id on next login
 // Argon2id parameters (OWASP minimum: 19 MiB memory, 2 iterations, 1 lane).
@@ -771,8 +772,12 @@ async function performStop(env, userId) {
 // ---------------------------------------------------------------------------
 
 function adConfig(env) {
-  const raw = String(env.AD_PROVIDER || "sim").toLowerCase();
-  const provider = ["sim", "adsense", "custom"].includes(raw) ? raw : "sim";
+  const raw = String(env.AD_PROVIDER || "").trim().toLowerCase();
+  const scriptUrl = String(env.AD_SCRIPT_URL || "").trim();
+  // AD_UNIT_CODE accepts the full snippet copied from the ad network (e.g. Adsterra).
+  const unit = parseAdUnitCode(env.AD_UNIT_CODE || env.AD_CUSTOM_UNIT || "");
+  // With no explicit AD_PROVIDER, configuring a real ad unit switches to `custom` automatically.
+  const provider = ["sim", "adsense", "custom"].includes(raw) ? raw : unit || scriptUrl ? "custom" : "sim";
   const clampSec = (v, fallback) => {
     const n = toInt(v);
     return Math.min(60, Math.max(3, n === null ? fallback : n));
@@ -780,7 +785,8 @@ function adConfig(env) {
   return {
     provider,
     client: String(env.AD_CLIENT || "").trim(),
-    scriptUrl: String(env.AD_SCRIPT_URL || "").trim(),
+    scriptUrl,
+    unit,
     slotBanner: String(env.AD_SLOT_BANNER || "").trim(),
     slotRewarded: String(env.AD_SLOT_REWARDED || "").trim(),
     simSeconds: clampSec(env.AD_SIM_SECONDS, 10),
@@ -788,10 +794,18 @@ function adConfig(env) {
   };
 }
 
+// Structured unit description handed to the browser (never raw HTML): either the parsed
+// AD_UNIT_CODE snippet or a plain AD_SCRIPT_URL.
+function customAdUnit(cfg) {
+  if (cfg.unit && cfg.unit.scriptUrl) return cfg.unit;
+  const url = normalizeAdScriptUrl(cfg.scriptUrl);
+  return url ? { kind: "script", scriptUrl: url, container: "" } : null;
+}
+
 // Falls back to the built-in simulated ad when a real network isn't configured yet.
 function effectiveAdProvider(cfg) {
   if (cfg.provider === "adsense" && cfg.client) return "adsense";
-  if (cfg.provider === "custom" && cfg.scriptUrl) return "custom";
+  if (cfg.provider === "custom" && customAdUnit(cfg)) return "custom";
   return "sim";
 }
 
@@ -1049,9 +1063,10 @@ async function googleCallback({ env, request, url }) {
 // Config & account
 // ---------------------------------------------------------------------------
 
-function buildConfig(env) {
+export function buildConfig(env) {
   const cfg = adConfig(env);
   const provider = effectiveAdProvider(cfg);
+  const custom = provider === "custom" ? customAdUnit(cfg) : null;
   return {
     categories: CATEGORIES,
     colors: SUBJECT_COLORS,
@@ -1063,7 +1078,8 @@ function buildConfig(env) {
       simSeconds: cfg.simSeconds,
       watchSeconds: provider === "sim" ? cfg.simSeconds : cfg.watchSeconds,
       client: provider === "adsense" ? cfg.client : "",
-      scriptUrl: provider === "custom" ? cfg.scriptUrl : "",
+      scriptUrl: custom ? custom.scriptUrl : "",
+      unit: custom,
       slotBanner: provider === "adsense" || provider === "custom" ? cfg.slotBanner : "",
       slotRewarded: provider === "adsense" ? cfg.slotRewarded : "",
       coinPerAd: AD_REWARD_COINS,
@@ -1073,13 +1089,41 @@ function buildConfig(env) {
   };
 }
 
+// Fingerprint of env values that shape /api/config. Used in the memo and edge-cache
+// keys so changing an ad env var (and redeploying) is visible immediately instead of
+// waiting for a stale cache entry to expire.
+export function configVersion(env) {
+  const material = [
+    env.AD_PROVIDER,
+    env.AD_CLIENT,
+    env.AD_SLOT_BANNER,
+    env.AD_SLOT_REWARDED,
+    env.AD_SCRIPT_URL,
+    env.AD_UNIT_CODE,
+    env.AD_CUSTOM_UNIT,
+    env.AD_SIM_SECONDS,
+    env.AD_WATCH_SECONDS,
+    env.GOOGLE_CLIENT_ID ? "g1" : "g0",
+    env.GOOGLE_CLIENT_SECRET ? "s1" : "s0",
+  ]
+    .map((v) => String(v == null ? "" : v))
+    .join("\u0001");
+  let h = 2166136261;
+  for (let i = 0; i < material.length; i++) {
+    h ^= material.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
 // Public config is cached: per-isolate memo (60s) + Cache API + browser/CDN headers.
 async function getConfig({ env }) {
   const now = Date.now();
-  const hit = memoGet("config", now);
+  const memoKey = `config:${configVersion(env)}`;
+  const hit = memoGet(memoKey, now);
   if (hit) return json(hit, 200, { ...CONFIG_CACHE_HEADERS, "x-padho-cache": "MEMORY-HIT" });
   const config = buildConfig(env);
-  memoSet("config", config, CONFIG_MEMO_TTL_MS, now);
+  memoSet(memoKey, config, CONFIG_MEMO_TTL_MS, now);
   return json(config, 200, { ...CONFIG_CACHE_HEADERS, "x-padho-cache": "MEMORY-MISS" });
 }
 
@@ -2295,7 +2339,9 @@ async function startAd({ env, user, request }) {
     ad.client = cfg.client;
     ad.slot = cfg.slotRewarded || cfg.slotBanner || "";
   } else if (provider === "custom") {
-    ad.scriptUrl = cfg.scriptUrl;
+    const unit = customAdUnit(cfg);
+    ad.scriptUrl = unit ? unit.scriptUrl : "";
+    ad.custom = unit;
   }
   return json(ad);
 }
@@ -2705,12 +2751,17 @@ export default {
     const meta = buildRequestMeta(request, startedAt, ctx);
 
     // Edge cache layer (Cache API) for the rarely-changing public config.
+    // The cache key carries an env fingerprint so config changes after a deploy are instant.
     const edgeable = request.method === "GET" && url.pathname === "/api/config";
+    let configCacheKey = null;
     if (edgeable) {
       const cache = edgeCache();
       if (cache) {
         try {
-          const hit = await cache.match(request);
+          const cacheUrl = new URL(request.url);
+          cacheUrl.searchParams.set("__cfg", configVersion(env));
+          configCacheKey = new Request(cacheUrl.toString(), { method: "GET" });
+          const hit = await cache.match(configCacheKey);
           if (hit) {
             const durationMs = Math.max(0, Date.now() - startedAt);
             const res = new Response(hit.body, hit);
@@ -2756,11 +2807,11 @@ export default {
       response = bad("Something went wrong on our side. Please try again.", 500);
     }
 
-    if (edgeable && response.status === 200) {
+    if (edgeable && configCacheKey && response.status === 200) {
       const cache = edgeCache();
       if (cache) {
         try {
-          const put = cache.put(request, response.clone()).catch(() => {});
+          const put = cache.put(configCacheKey, response.clone()).catch(() => {});
           if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(put);
         } catch {
           /* best-effort cache write */

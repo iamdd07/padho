@@ -34,6 +34,7 @@ migrations/0001_init.sql                        D1 schema (users, sessions, subj
 migrations/0002_trackers_avatars_ads_oauth.sql  coins/avatar/google, subject goals, trackers, tracker_logs, user_avatars, ad_sessions
 migrations/0003_hardening_scale.sql             RBAC roles, rate_limits, idempotency_keys, request_metrics
 src/worker.js                                   API: all /api/* routes, auth, Argon2id, Google OAuth, SQL, cache/limits/tracing/metrics, asset fallback
+src/ad-unit.js                                  Parser for ad-network unit snippets (Adsterra atOptions / atAsyncOptions / native / plain URL)
 functions/api/[[path]].js                       Cloudflare Pages Functions entry — forwards /api/* to src/worker.js (with ctx.waitUntil)
 public/_routes.json                             Pages routing: only /api/* goes through Functions (static files are served directly)
 public/index.html                               SPA shell (+ boot splash)
@@ -146,10 +147,11 @@ Schedule `node scripts/backup.mjs` daily with Windows Task Scheduler / cron, or 
 | --- | --- | --- |
 | `GOOGLE_CLIENT_ID` | API | Google OAuth client ID. Both Google vars must be set to enable Google login. |
 | `GOOGLE_CLIENT_SECRET` | API (secret) | Google OAuth client secret. |
-| `AD_PROVIDER` | API | `sim` (default), `adsense`, or `custom`. Falls back to `sim` when the matching ID/URL is missing. |
+| `AD_PROVIDER` | API | `sim`, `adsense`, or `custom`. If unset, setting `AD_UNIT_CODE` or `AD_SCRIPT_URL` switches to `custom` automatically; falls back to `sim` when the matching code/ID is missing. |
+| `AD_UNIT_CODE` | API | Full ad-unit snippet copied from your network (Adsterra, Monetag, …). Preferred for `custom`. Parsed server-side into a safe structured unit; raw HTML is never sent to the browser. |
 | `AD_CLIENT` | API + frontend | AdSense publisher ID (`ca-pub-…`) for the `adsense` provider. |
 | `AD_SLOT_REWARDED` / `AD_SLOT_BANNER` | API + frontend | AdSense ad unit slot IDs. |
-| `AD_SCRIPT_URL` | API + frontend | Ad/zone script URL for custom networks (e.g. Hilltop Ads). |
+| `AD_SCRIPT_URL` | API + frontend | Plain script URL for custom networks (simpler alternative to `AD_UNIT_CODE`). |
 | `AD_SIM_SECONDS` | API | Length of the simulated rewarded ad, 3–60 s (default 10). |
 | `AD_WATCH_SECONDS` | API | Server-enforced minimum watch time for real networks, 3–60 s (default 10). |
 | `ADMIN_USERNAMES` | API | Comma-separated usernames that are promoted to **site admin** on signup/login (the very first account is always admin). |
@@ -174,8 +176,14 @@ Google accounts get a unique generated username, a random unusable password hash
 
 - One completed rewarded ad = **1 coin** (`reason: "avatar"`), or stops the running timer (`reason: "stop_timer"`), also +1 coin.
 - The server records `started_at` and `duration_ms` in `ad_sessions`; `claim` returns `409 AD_NOT_FINISHED` before the watch time has elapsed and `410 AD_EXPIRED` after the 30-minute session TTL. Double claims return `409`. Coin balances are updated atomically.
-- `sim` plays a built-in sponsored card for `AD_SIM_SECONDS`.
-- `adsense` loads the AdSense script and renders an `<ins class="adsbygoogle">` unit (client `AD_CLIENT`, slot `AD_SLOT_REWARDED`/`AD_SLOT_BANNER`); `custom` injects the script at `AD_SCRIPT_URL` into the ad stage (e.g. a Hilltop Ads zone). Both keep the countdown; use a network/unit that is allowed as a rewarded placement to stay compliant with the network's policies.
+- `sim` plays a built-in sponsored card for `AD_SIM_SECONDS` (the modal says **“Rewarded ad · demo”**). This is the fallback whenever no real network is configured — adding your site to an ad network dashboard (e.g. Adsterra “Add website → Approved”) does **not** put ads in the app by itself; you also have to connect an ad unit's code.
+- `custom` — paste an ad-unit snippet into `AD_UNIT_CODE`; the server parses it (`src/ad-unit.js`) and `/api/config` + `/api/ads/start` return only a validated JSON description (`{ kind, scriptUrl, key, format, width, height, params, container }`). Supported snippets:
+  - **Adsterra banner** — `atOptions = { key, format, height, width, params }` + `…/invoke.js` → mounted as `window.atOptions` + `invoke.js` inside the ad stage.
+  - **Adsterra JS async** — `atAsyncOptions.push({ key, format:"js", container, … })` + `…/invoke.js` (if the standard banner code renders blank in your account, switch the ad unit's code dropdown to **JS ASYNC** and paste that snippet).
+  - **Native banner / Social Bar / Direct Link** — `<script src="…/invoke.js">` (optionally with its `<div id="container-…">`) or a plain script URL (`AD_SCRIPT_URL`).
+  - Unknown or non-https snippets are rejected and the app safely stays on the `sim` demo ad.
+- `adsense` loads the AdSense script and renders an `<ins class="adsbygoogle">` unit (client `AD_CLIENT`, slot `AD_SLOT_REWARDED`/`AD_SLOT_BANNER`). All real networks keep the watch countdown; check that your network/unit type is allowed on a rewarded placement — Adsterra banners are ordinary display units, so verifying that use with Adsterra support (or using a network with an official rewarded format) is your call as the publisher.
+- **Cloudflare Pages:** changes to Variables and Secrets only apply to **new deployments** — after saving `AD_UNIT_CODE`, redeploy (`npm run deploy:pages`) or run the deploy command. The `/api/config` cache is keyed by an env fingerprint, so a new deployment shows the new ad unit immediately instead of waiting for the old cache entry to expire.
 - Asset/pricing table: `RARITIES` and `AVATARS` at the top of `src/worker.js` (prices 1 / 3 / 6 / 10 coins).
 
 ---
@@ -186,7 +194,7 @@ All endpoints are under `/api`. `POST`/`PATCH` require `Content-Type: applicatio
 
 | Area | Endpoints |
 | --- | --- |
-| Health & config | `GET /api/health` (`{ ok, db, service, now }`, `Cache-Control: no-store`), `GET /api/config` (categories, colours, `googleEnabled`, `ads`, `avatars`, `rarities`; cached in-isolate + Cache API + `Cache-Control: public, max-age=30, s-maxage=300`) |
+| Health & config | `GET /api/health` (`{ ok, db, service, now }`, `Cache-Control: no-store`), `GET /api/config` (categories, colours, `googleEnabled`, `ads` incl. the structured `unit` for custom networks, `avatars`, `rarities`; cached in-isolate + Cache API + `Cache-Control: public, max-age=30, s-maxage=300`, cache keyed by an env fingerprint so ad config changes are reflected on redeploy) |
 | Auth | `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/google`, `GET /api/auth/google/callback` |
 | Account | `GET /api/me` (`{ user, active, now }` — `user.role` is `user` or `admin`), `PATCH /api/me` |
 | Subjects | `GET/POST /api/subjects`, `PATCH/DELETE /api/subjects/:id` (optional `goalSeconds`, `goalPeriod: "day" \| "week"`) |
@@ -257,7 +265,7 @@ The brief was a classic VPS checklist (Redis, Nginx/Brotli, load balancer, Argon
 | 15 | Keep API keys on the server | ✅ | Google client secret, ad-network config, admin list and rate-limit tuning live only in server env/secrets. `/api/config` exposes only what the browser needs (`googleEnabled` bool, ad public IDs/provider, catalogue). No secrets in `public/` or the repo. |
 | 16 | Implement RBAC | ✅ | Site roles (`user`/`admin`) gate `/api/admin/metrics`; group roles (`owner`/`admin`/`member`) gate kick/role/transfer/delete with server-side checks (403 `FORBIDDEN`) and matching UI controls. First account becomes admin; `ADMIN_USERNAMES` promotes more. |
 | 17 | Prevent SQL injection | ✅ | Every query uses D1 bound parameters; LIKE patterns are escaped (`ESCAPE '\'`) before binding; numeric ids go through `toInt`; dynamic SQL only interpolates fixed column fragments and generated `?` placeholders. Covered by an injection-style input test. |
-| 18 | Add rate limiting | ✅ | Durable fixed-window counters in D1 (`rate_limits` table, atomic UPSERT) with `429 RATE_LIMITED`, `Retry-After`, `X-RateLimit-*` headers. Defaults per minute: auth per IP 60, login per username 20, ads per user 40, writes per user 240 (all env-tunable). JSON body capped at 1 MB. *Honest note:* each checked request costs a D1 write; fine at current scale — move to Durable Objects or KV at growth. |
+| 18 | Add rate limiting | ✅ | Durable fixed-window counters in D1 (`rate_limits` table, atomic UPSERT) with `429 RATE_LIMITED`, `Retry-After`, `X-RateLimit-*` headers. Defaults per minute: auth per IP 60, login per username 20, ads per user 40, writes per user 240 (all env-tunable). JSON body capped at 64 KB. *Honest note:* each checked request costs a D1 write; fine at current scale — move to Durable Objects or KV at growth. |
 | 19 | Configure secure cookies | ✅ | Session cookie is `HttpOnly; SameSite=Lax; Path=/; Priority=High` and on HTTPS uses the browser-enforced `__Host-` prefix + `Secure` (`__Host-padho_session`). OAuth state cookie is scoped to `/api/auth/google` and short-lived. Logout clears the cookie and deletes the server session. |
 
 ### 📈 SCALABLE

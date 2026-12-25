@@ -3424,6 +3424,33 @@ select option {
   width: 100%;
 }
 
+.ad-provider-custom {
+  padding: 0;
+  min-height: 120px;
+  overflow: hidden;
+}
+
+.ad-unit-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.ad-provider-custom ins,
+.ad-provider-custom iframe {
+  max-width: 100%;
+}
+
+.ad-provider-fallback {
+  padding: 26px 16px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
 .ad-progress {
   height: 6px;
   background: rgba(120, 155, 255, 0.14);

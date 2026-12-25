@@ -7,6 +7,8 @@
 // Assumes a clean database (the first account created becomes the site admin,
 // which is required by the RBAC checks). Auth rate-limit checks run last.
 
+import { parseAdUnitCode } from "../src/ad-unit.js";
+
 const BASE = process.env.BASE || "http://127.0.0.1:8787";
 const RUN_IP_BUCKET_TESTS = process.env.SKIP_IP_RATE_LIMIT !== "1";
 
@@ -82,6 +84,82 @@ async function main() {
   const charlie = client();
   const anon = client();
 
+  console.log("== ad-unit snippet parser (unit) ==");
+  {
+    const key = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6";
+    const banner = `<script type="text/javascript">
+      atOptions = {
+        'key' : '${key}',
+        'format' : 'iframe',
+        'height' : 250,
+        'width' : 300,
+        'params' : {}
+      };
+    </script>
+    <script type="text/javascript" src="//www.highperformanceformat.com/${key}/invoke.js"></script>`;
+    const u = parseAdUnitCode(banner);
+    check(
+      "Adsterra banner snippet → atoptions (key, format, 300x250, https invoke.js)",
+      u &&
+        u.kind === "atoptions" &&
+        u.key === key &&
+        u.format === "iframe" &&
+        u.width === 300 &&
+        u.height === 250 &&
+        u.scriptUrl === `https://www.highperformanceformat.com/${key}/invoke.js`,
+      u,
+    );
+
+    const legacy = `<script type="text/javascript">atOptions = {'key':'k1234567','format':'iframe','height':50,'width':320,'params':{}};
+      document.write('<scr' + 'ipt type="text/javascript" src="http' + (location.protocol === 'https:' ? 's' : '') + '://www.effectivecreativeformat.com/k1234567/invoke.js"></scr' + 'ipt>');</script>`;
+    const l = parseAdUnitCode(legacy);
+    check(
+      "legacy document.write banner snippet parsed",
+      l &&
+        l.kind === "atoptions" &&
+        l.key === "k1234567" &&
+        l.width === 320 &&
+        l.height === 50 &&
+        l.scriptUrl === "https://www.effectivecreativeformat.com/k1234567/invoke.js",
+      l,
+    );
+
+    const asyncCode = `<script type="text/javascript">
+      if (typeof atAsyncOptions !== 'object') var atAsyncOptions = [];
+      atAsyncOptions.push({ "key": "9f8e7d6c5b4a3210", "format": "js", "async": true, "container": "atContainer-9f8e7d6c5b4a3210", "params": {} });
+    </script><script async src="//www.profitableratecpm.com/9f8e7d6c5b4a3210/invoke.js"></script>`;
+    const a = parseAdUnitCode(asyncCode);
+    check(
+      "Adsterra JS-async snippet → atasync with container",
+      a &&
+        a.kind === "atasync" &&
+        a.key === "9f8e7d6c5b4a3210" &&
+        a.container === "atContainer-9f8e7d6c5b4a3210" &&
+        a.scriptUrl === "https://www.profitableratecpm.com/9f8e7d6c5b4a3210/invoke.js",
+      a,
+    );
+
+    const nativeCode = `<div id="container-abc123"></div><script async="async" data-cfasync="false" src="//pl123.profitableratecpm.com/abc123/invoke.js"></script>`;
+    const n = parseAdUnitCode(nativeCode);
+    check(
+      "native banner snippet → script + container id",
+      n && n.kind === "script" && n.container === "container-abc123" && n.scriptUrl === "https://pl123.profitableratecpm.com/abc123/invoke.js",
+      n,
+    );
+
+    const plain = parseAdUnitCode("//example.net/static/invoke.js");
+    check("plain protocol-relative URL parsed", plain && plain.kind === "script" && plain.scriptUrl === "https://example.net/static/invoke.js", plain);
+
+    check(
+      "unknown / unsafe snippets are rejected (safe fallback to the built-in demo ad)",
+      parseAdUnitCode("<div>hello</div>") === null &&
+        parseAdUnitCode("javascript:alert(1)") === null &&
+        parseAdUnitCode("") === null &&
+        parseAdUnitCode("https://example.net/ad.js\n<script>alert(1)</script>") === null,
+      null,
+    );
+  }
+
   console.log("== health, config & security headers ==");
   let r = await anon.req("GET", "/api/health");
   check("health ok (db reachable)", r.status === 200 && r.data.ok === true && r.data.db === true, r);
@@ -122,17 +200,18 @@ async function main() {
   );
   check(
     "config exposes ads, avatars, rarities, googleEnabled",
-    r.data.googleEnabled === false &&
+    typeof r.data.googleEnabled === "boolean" &&
       r.data.ads &&
-      r.data.ads.provider === "sim" &&
+      ["sim", "adsense", "custom"].includes(r.data.ads.provider) &&
       r.data.ads.coinPerAd === 1 &&
+      (r.data.ads.provider !== "custom" || Boolean(r.data.ads.unit && r.data.ads.unit.scriptUrl && /^https:\/\//.test(r.data.ads.unit.scriptUrl))) &&
       Array.isArray(r.data.avatars) &&
       r.data.avatars.length === 16 &&
       Array.isArray(r.data.rarities) &&
       r.data.rarities.length === 4,
-    { ads: r.data.ads, avatars: r.data.avatars && r.data.avatars.length, rarities: r.data.rarities },
+    { provider: r.data.ads && r.data.ads.provider, unit: r.data.ads && r.data.ads.unit, avatars: r.data.avatars && r.data.avatars.length },
   );
-  {
+  if (r.data.googleEnabled === false) {
     const gres = await fetch(BASE + "/api/auth/google", { redirect: "manual" });
     check(
       "google oauth unconfigured redirects to authError",

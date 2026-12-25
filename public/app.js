@@ -1010,14 +1010,30 @@ function loadScriptOnce(src) {
   return p;
 }
 
+// Structured custom ad unit from the API: { kind: "atoptions" | "atasync" | "script", scriptUrl, ... }.
+// Falls back to a plain scriptUrl for older cached responses.
+function adCustomUnit(ad) {
+  if (ad && ad.custom && ad.custom.scriptUrl) return ad.custom;
+  if (ad && ad.scriptUrl) return { kind: "script", scriptUrl: ad.scriptUrl, container: "" };
+  return null;
+}
+
 function adProviderMarkup(ad) {
   if (ad.provider === "adsense" && ad.client) {
     return `<div class="ad-provider-box"><ins class="adsbygoogle" style="display:block;width:100%;min-height:180px" data-ad-client="${esc(ad.client)}" data-ad-slot="${esc(ad.slot || "")}" data-ad-format="rectangle" data-full-width-responsive="true"></ins></div>`;
   }
-  if (ad.provider === "custom" && ad.scriptUrl) {
-    return `<div class="ad-provider-box" id="ad-custom-slot">Loading sponsored content…</div>`;
+  const unit = ad.provider === "custom" ? adCustomUnit(ad) : null;
+  if (!unit) return null;
+  if (unit.kind === "atoptions") {
+    const w = Math.max(120, Math.min(600, Number(unit.width) || 300));
+    const h = Math.max(50, Math.min(600, Number(unit.height) || 250));
+    return `<div class="ad-provider-box ad-provider-custom" id="ad-custom-slot"><div class="ad-unit-frame" style="width:${w}px;height:${h}px"></div></div>`;
   }
-  return null;
+  if (unit.kind === "atasync" || unit.container) {
+    const container = esc(unit.container || "");
+    return `<div class="ad-provider-box ad-provider-custom" id="ad-custom-slot"><div id="${container}"></div></div>`;
+  }
+  return `<div class="ad-provider-box ad-provider-custom" id="ad-custom-slot">Loading sponsored content…</div>`;
 }
 
 function mountAdProvider(ad) {
@@ -1030,16 +1046,62 @@ function mountAdProvider(ad) {
         /* ignore ad script errors */
       }
     });
-  } else if (ad.provider === "custom" && ad.scriptUrl) {
-    const slot = document.getElementById("ad-custom-slot");
-    if (!slot) return;
+    return;
+  }
+  if (ad.provider !== "custom") return;
+  const unit = adCustomUnit(ad);
+  const slot = document.getElementById("ad-custom-slot");
+  if (!unit || !slot) return;
+  const fail = () => {
+    if (slot.isConnected) {
+      slot.innerHTML = `<div class="ad-provider-fallback">Sponsored content unavailable — the countdown still applies.</div>`;
+    }
+  };
+  const appendScript = (parent, src, onError) => {
     const s = document.createElement("script");
+    s.type = "text/javascript";
     s.async = true;
-    s.src = ad.scriptUrl;
-    s.onerror = () => {
-      slot.textContent = "Sponsored content unavailable — the countdown still applies.";
-    };
-    slot.appendChild(s);
+    s.src = src;
+    if (onError) s.onerror = onError;
+    parent.appendChild(s);
+    return s;
+  };
+  try {
+    if (unit.kind === "atoptions") {
+      // Adsterra-style banner: window.atOptions must exist before invoke.js runs.
+      const target = slot.querySelector(".ad-unit-frame") || slot;
+      target.innerHTML = "";
+      const conf = document.createElement("script");
+      conf.type = "text/javascript";
+      conf.text = `window.atOptions = ${JSON.stringify({
+        key: unit.key,
+        format: unit.format || "iframe",
+        height: Number(unit.height) || 250,
+        width: Number(unit.width) || 300,
+        params: unit.params || {},
+      })};`;
+      target.appendChild(conf);
+      appendScript(target, unit.scriptUrl, fail);
+    } else if (unit.kind === "atasync") {
+      // Adsterra-style JS async: the options are pushed into a queue and the network
+      // renders into the container element that the markup already placed in the slot.
+      const conf = document.createElement("script");
+      conf.type = "text/javascript";
+      conf.text = `window.atAsyncOptions = window.atAsyncOptions || []; window.atAsyncOptions.push(${JSON.stringify({
+        key: unit.key,
+        format: unit.format || "js",
+        async: true,
+        container: unit.container,
+        params: unit.params || {},
+      })});`;
+      slot.insertBefore(conf, slot.firstChild);
+      appendScript(slot, unit.scriptUrl, fail);
+    } else {
+      if (!unit.container) slot.textContent = "";
+      appendScript(slot, unit.scriptUrl, fail);
+    }
+  } catch {
+    fail();
   }
 }
 
