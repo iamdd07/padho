@@ -147,7 +147,8 @@ Schedule `node scripts/backup.mjs` daily with Windows Task Scheduler / cron, or 
 | --- | --- | --- |
 | `GOOGLE_CLIENT_ID` | API | Google OAuth client ID. Both Google vars must be set to enable Google login. |
 | `GOOGLE_CLIENT_SECRET` | API (secret) | Google OAuth client secret. |
-| `AD_PROVIDER` | API | `sim`, `adsense`, or `custom`. If unset, setting `AD_UNIT_CODE` or `AD_SCRIPT_URL` switches to `custom` automatically; falls back to `sim` when the matching code/ID is missing. |
+| `AD_PROVIDER` | API | `sim`, `adsense`, `adcash`, or `custom`. If unset, setting `AD_AC_ZONE` / `AD_UNIT_CODE` / `AD_SCRIPT_URL` switches to that network automatically; falls back to `sim` when the matching code/ID is missing. |
+| `AD_AC_ZONE` | API | **Adcash AutoTag** zone id (e.g. `rfyikllpr8`). The library (`https://acscdn.com/script/aclib.js`) is loaded once per page and `aclib.runAutoTag({ zoneId })` is called site-wide + when the rewarded-ad modal opens. |
 | `AD_UNIT_CODE` | API | Full ad-unit snippet copied from your network (Adsterra, Monetag, …). Preferred for `custom`. Parsed server-side into a safe structured unit; raw HTML is never sent to the browser. |
 | `AD_CLIENT` | API + frontend | AdSense publisher ID (`ca-pub-…`) for the `adsense` provider. |
 | `AD_SLOT_REWARDED` / `AD_SLOT_BANNER` | API + frontend | AdSense ad unit slot IDs. |
@@ -182,7 +183,9 @@ Google accounts get a unique generated username, a random unusable password hash
   - **Adsterra JS async** — `atAsyncOptions.push({ key, format:"js", container, … })` + `…/invoke.js` (if the standard banner code renders blank in your account, switch the ad unit's code dropdown to **JS ASYNC** and paste that snippet).
   - **Native banner / Social Bar / Direct Link** — `<script src="…/invoke.js">` (optionally with its `<div id="container-…">`) or a plain script URL (`AD_SCRIPT_URL`).
   - Unknown or non-https snippets are rejected and the app safely stays on the `sim` demo ad.
-- `adsense` loads the AdSense script and renders an `<ins class="adsbygoogle">` unit (client `AD_CLIENT`, slot `AD_SLOT_REWARDED`/`AD_SLOT_BANNER`). All real networks keep the watch countdown; check that your network/unit type is allowed on a rewarded placement — Adsterra banners are ordinary display units, so verifying that use with Adsterra support (or using a network with an official rewarded format) is your call as the publisher.
+- `adsense` loads the AdSense script and renders an `<ins class="adsbygoogle">` unit (client `AD_CLIENT`, slot `AD_SLOT_REWARDED`/`AD_SLOT_BANNER`).
+- `adcash` — set `AD_AC_ZONE` to the Adcash AutoTag zone id (from the Adcash dashboard snippet `aclib.runAutoTag({ zoneId: '…' })`). On boot the SPA loads `acscdn.com/script/aclib.js` once and calls `runAutoTag`, so Adcash rotates pop-under / interstitial / in-page push / video slider per the zone's monetization goal; opening the reward modal calls it again and shows a “Sponsored break in progress” stage while the countdown runs. Note AutoTag ads render as Adcash overlays/corners (not inside the modal box itself) — if you want a display banner inside the reward card specifically, create a **Standard display banner** zone (Adsterra or Adcash) and use `AD_UNIT_CODE` / `AD_SCRIPT_URL` instead.
+- All real networks keep the watch countdown; check that your network/unit type is allowed on a rewarded placement — Adsterra banners and Adcash AutoTag are ordinary display/pop formats, so verifying that use with your network account (or using a network with an official rewarded format) is your call as the publisher.
 - **Cloudflare Pages:** changes to Variables and Secrets only apply to **new deployments** — after saving `AD_UNIT_CODE`, redeploy (`npm run deploy:pages`) or run the deploy command. The `/api/config` cache is keyed by an env fingerprint, so a new deployment shows the new ad unit immediately instead of waiting for the old cache entry to expire.
 - Asset/pricing table: `RARITIES` and `AVATARS` at the top of `src/worker.js` (prices 1 / 3 / 6 / 10 coins).
 

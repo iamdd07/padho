@@ -8,6 +8,7 @@
 // which is required by the RBAC checks). Auth rate-limit checks run last.
 
 import { parseAdUnitCode } from "../src/ad-unit.js";
+import { buildConfig } from "../src/worker.js";
 
 const BASE = process.env.BASE || "http://127.0.0.1:8787";
 const RUN_IP_BUCKET_TESTS = process.env.SKIP_IP_RATE_LIMIT !== "1";
@@ -158,6 +159,19 @@ async function main() {
         parseAdUnitCode("https://example.net/ad.js\n<script>alert(1)</script>") === null,
       null,
     );
+
+    const ac = buildConfig({ AD_PROVIDER: "adcash", AD_AC_ZONE: "rfyikllpr8" });
+    check(
+      "Adcash config exposes zoneId + library URL",
+      ac.ads.provider === "adcash" &&
+        ac.ads.zoneId === "rfyikllpr8" &&
+        ac.ads.libUrl === "https://acscdn.com/script/aclib.js",
+      ac.ads,
+    );
+    const acAuto = buildConfig({ AD_AC_ZONE: "rfyikllpr8" });
+    check("AD_AC_ZONE alone auto-selects the adcash provider", acAuto.ads.provider === "adcash" && acAuto.ads.zoneId === "rfyikllpr8", acAuto.ads);
+    const acBad = buildConfig({ AD_PROVIDER: "adcash", AD_AC_ZONE: "not a zone!" });
+    check("invalid Adcash zone id falls back to the demo ad", acBad.ads.provider === "sim" && acBad.ads.zoneId === "", acBad.ads);
   }
 
   console.log("== health, config & security headers ==");
@@ -202,9 +216,10 @@ async function main() {
     "config exposes ads, avatars, rarities, googleEnabled",
     typeof r.data.googleEnabled === "boolean" &&
       r.data.ads &&
-      ["sim", "adsense", "custom"].includes(r.data.ads.provider) &&
+      ["sim", "adsense", "custom", "adcash"].includes(r.data.ads.provider) &&
       r.data.ads.coinPerAd === 1 &&
       (r.data.ads.provider !== "custom" || Boolean(r.data.ads.unit && r.data.ads.unit.scriptUrl && /^https:\/\//.test(r.data.ads.unit.scriptUrl))) &&
+      (r.data.ads.provider !== "adcash" || Boolean(r.data.ads.zoneId && /^https:\/\//.test(r.data.ads.libUrl || ""))) &&
       Array.isArray(r.data.avatars) &&
       r.data.avatars.length === 16 &&
       Array.isArray(r.data.rarities) &&

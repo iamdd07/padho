@@ -771,13 +771,25 @@ async function performStop(env, userId) {
 // Rewarded ads configuration (simulated until a real publisher ID is set)
 // ---------------------------------------------------------------------------
 
+const ADCASH_LIB_URL = "https://acscdn.com/script/aclib.js";
+const ADCASH_ZONE_RE = /^[A-Za-z0-9_-]{4,64}$/;
+
 function adConfig(env) {
   const raw = String(env.AD_PROVIDER || "").trim().toLowerCase();
   const scriptUrl = String(env.AD_SCRIPT_URL || "").trim();
   // AD_UNIT_CODE accepts the full snippet copied from the ad network (e.g. Adsterra).
   const unit = parseAdUnitCode(env.AD_UNIT_CODE || env.AD_CUSTOM_UNIT || "");
-  // With no explicit AD_PROVIDER, configuring a real ad unit switches to `custom` automatically.
-  const provider = ["sim", "adsense", "custom"].includes(raw) ? raw : unit || scriptUrl ? "custom" : "sim";
+  // Adcash AutoTag zone id (the `rfyikllpr8` part of aclib.runAutoTag({ zoneId })).
+  const acZoneRaw = String(env.AD_AC_ZONE || env.AD_ZONE_ID || "").trim();
+  const acZone = ADCASH_ZONE_RE.test(acZoneRaw) ? acZoneRaw : "";
+  // With no explicit AD_PROVIDER, configuring a real ad unit switches to that network automatically.
+  const provider = ["sim", "adsense", "custom", "adcash"].includes(raw)
+    ? raw
+    : unit || scriptUrl
+      ? "custom"
+      : acZone
+        ? "adcash"
+        : "sim";
   const clampSec = (v, fallback) => {
     const n = toInt(v);
     return Math.min(60, Math.max(3, n === null ? fallback : n));
@@ -787,6 +799,7 @@ function adConfig(env) {
     client: String(env.AD_CLIENT || "").trim(),
     scriptUrl,
     unit,
+    acZone,
     slotBanner: String(env.AD_SLOT_BANNER || "").trim(),
     slotRewarded: String(env.AD_SLOT_REWARDED || "").trim(),
     simSeconds: clampSec(env.AD_SIM_SECONDS, 10),
@@ -806,6 +819,7 @@ function customAdUnit(cfg) {
 function effectiveAdProvider(cfg) {
   if (cfg.provider === "adsense" && cfg.client) return "adsense";
   if (cfg.provider === "custom" && customAdUnit(cfg)) return "custom";
+  if (cfg.provider === "adcash" && cfg.acZone) return "adcash";
   return "sim";
 }
 
@@ -1080,6 +1094,8 @@ export function buildConfig(env) {
       client: provider === "adsense" ? cfg.client : "",
       scriptUrl: custom ? custom.scriptUrl : "",
       unit: custom,
+      zoneId: provider === "adcash" ? cfg.acZone : "",
+      libUrl: provider === "adcash" ? ADCASH_LIB_URL : "",
       slotBanner: provider === "adsense" || provider === "custom" ? cfg.slotBanner : "",
       slotRewarded: provider === "adsense" ? cfg.slotRewarded : "",
       coinPerAd: AD_REWARD_COINS,
@@ -1101,6 +1117,8 @@ export function configVersion(env) {
     env.AD_SCRIPT_URL,
     env.AD_UNIT_CODE,
     env.AD_CUSTOM_UNIT,
+    env.AD_AC_ZONE,
+    env.AD_ZONE_ID,
     env.AD_SIM_SECONDS,
     env.AD_WATCH_SECONDS,
     env.GOOGLE_CLIENT_ID ? "g1" : "g0",
@@ -2342,6 +2360,9 @@ async function startAd({ env, user, request }) {
     const unit = customAdUnit(cfg);
     ad.scriptUrl = unit ? unit.scriptUrl : "";
     ad.custom = unit;
+  } else if (provider === "adcash") {
+    ad.zoneId = cfg.acZone;
+    ad.libUrl = ADCASH_LIB_URL;
   }
   return json(ad);
 }

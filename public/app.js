@@ -1018,9 +1018,50 @@ function adCustomUnit(ad) {
   return null;
 }
 
+// --- Adcash AutoTag (aclib.runAutoTag) --------------------------------------
+// One library load per page; the zone id comes from /api/config (`ads.zoneId`).
+const ADCASH_LIB_URL = "https://acscdn.com/script/aclib.js";
+let adcashBooted = false;
+
+function runAdcashAutoTag(zoneId, libUrl) {
+  if (!zoneId) return Promise.resolve(false);
+  return loadScriptOnce(libUrl || ADCASH_LIB_URL).then((ok) => {
+    if (!ok) return false;
+    try {
+      if (window.aclib && typeof window.aclib.runAutoTag === "function") {
+        window.aclib.runAutoTag({ zoneId });
+        return true;
+      }
+    } catch {
+      /* ignore ad library errors — the reward countdown still applies */
+    }
+    return false;
+  });
+}
+
+// Site-wide AutoTag: Adcash rotates pop-under / interstitial / in-page push / video
+// slider according to the zone's monetization goal.
+function initSiteAds() {
+  const ads = state.config && state.config.ads;
+  if (ads && ads.provider === "adcash" && ads.zoneId && !adcashBooted) {
+    adcashBooted = true;
+    runAdcashAutoTag(ads.zoneId, ads.libUrl);
+  }
+}
+
 function adProviderMarkup(ad) {
   if (ad.provider === "adsense" && ad.client) {
     return `<div class="ad-provider-box"><ins class="adsbygoogle" style="display:block;width:100%;min-height:180px" data-ad-client="${esc(ad.client)}" data-ad-slot="${esc(ad.slot || "")}" data-ad-format="rectangle" data-full-width-responsive="true"></ins></div>`;
+  }
+  if (ad.provider === "adcash") {
+    return `<div class="ad-provider-box ad-provider-custom" id="ad-custom-slot">
+      <div class="ad-sim">
+        <span class="ad-sim-ic" aria-hidden="true">🎬</span>
+        <p class="ad-sim-title">Sponsored break in progress</p>
+        <p class="ad-sim-text">Ads by Adcash play during this break. Keep this window open — your reward unlocks when the countdown ends.</p>
+        <span class="ad-sim-brand">Sponsored · Adcash</span>
+      </div>
+    </div>`;
   }
   const unit = ad.provider === "custom" ? adCustomUnit(ad) : null;
   if (!unit) return null;
@@ -1048,15 +1089,22 @@ function mountAdProvider(ad) {
     });
     return;
   }
-  if (ad.provider !== "custom") return;
-  const unit = adCustomUnit(ad);
   const slot = document.getElementById("ad-custom-slot");
-  if (!unit || !slot) return;
   const fail = () => {
-    if (slot.isConnected) {
+    if (slot && slot.isConnected) {
       slot.innerHTML = `<div class="ad-provider-fallback">Sponsored content unavailable — the countdown still applies.</div>`;
     }
   };
+  if (ad.provider === "adcash") {
+    const zoneId = ad.zoneId || (state.config && state.config.ads && state.config.ads.zoneId) || "";
+    runAdcashAutoTag(zoneId, ad.libUrl).then((ok) => {
+      if (!ok) fail();
+    });
+    return;
+  }
+  if (ad.provider !== "custom") return;
+  const unit = adCustomUnit(ad);
+  if (!unit || !slot) return;
   const appendScript = (parent, src, onError) => {
     const s = document.createElement("script");
     s.type = "text/javascript";
@@ -2996,6 +3044,7 @@ async function boot() {
   } catch {
     /* use defaults */
   }
+  initSiteAds();
   // Handle redirects back from Google OAuth.
   const params = new URLSearchParams(location.search);
   const authError = params.get("authError");

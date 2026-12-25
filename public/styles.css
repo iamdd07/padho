@@ -3443,6 +3443,10 @@ select option {
   max-width: 100%;
 }
 
+.ad-provider-box .ad-sim {
+  width: 100%;
+}
+
 .ad-provider-fallback {
   padding: 26px 16px;
   text-align: center;
