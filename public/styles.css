@@ -4442,6 +4442,148 @@ html {
   flex-wrap: wrap;
 }
 
+/* --- Traffic analytics modal ---------------------------------------------- */
+
+.mini-btn.active {
+  background: var(--accent-soft);
+  border-color: rgba(59, 130, 246, 0.45);
+  color: var(--ink);
+}
+
+.traffic-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0 14px;
+  flex-wrap: wrap;
+}
+
+.traffic-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.traffic-stat {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.traffic-stat span {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+}
+
+.traffic-stat strong {
+  font-size: 22px;
+  font-weight: 750;
+  color: var(--ink);
+  line-height: 1.15;
+}
+
+.traffic-stat small {
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.traffic-note {
+  margin: 10px 0 4px;
+}
+
+.traffic-section {
+  margin-top: 16px;
+}
+
+.traffic-section h4 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--ink-3);
+  margin-bottom: 8px;
+}
+
+.traffic-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  min-height: 120px;
+  max-height: 160px;
+  overflow-x: auto;
+  padding: 8px 2px 2px;
+}
+
+.traffic-bar {
+  flex: 1 0 18px;
+  max-width: 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  height: 110px;
+  gap: 3px;
+}
+
+.traffic-bar i {
+  display: block;
+  width: 70%;
+  border-radius: 5px 5px 2px 2px;
+  background: linear-gradient(180deg, var(--accent-600), var(--accent-2));
+  min-height: 2px;
+}
+
+.traffic-bar b {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  line-height: 1;
+}
+
+.traffic-bar span {
+  font-size: 9.5px;
+  color: var(--ink-3);
+  line-height: 1;
+}
+
+.traffic-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.traffic-row code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.traffic-row span:last-child {
+  color: var(--ink-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .traffic-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* --- Responsive polish for new UI ----------------------------------------- */
 
 @media (max-width: 960px) {

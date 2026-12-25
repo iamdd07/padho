@@ -2693,6 +2693,146 @@ async function claimAd({ env, user, request }) {
   });
 }
 
+// --- First-party traffic analytics ------------------------------------------
+// Cookie-less: the SPA generates a random visitor id in localStorage and a
+// per-tab session id in sessionStorage, then beacons each route change here.
+
+function cleanAnalyticsPath(raw) {
+  let s = String(raw || "").trim().slice(0, 160);
+  if (!s) return "/";
+  if (!s.startsWith("/")) s = "/" + s.replace(/^#?\/?/, "");
+  // Collapse numeric ids (e.g. /group/12) so the path dimension stays small.
+  return s.replace(/\/\d+(?=\/|$)/g, "/:id").slice(0, 160);
+}
+
+function deviceFromUa(ua) {
+  const s = String(ua || "").toLowerCase();
+  if (!s) return "unknown";
+  if (/ipad|tablet|kindle|playbook|silk/.test(s)) return "tablet";
+  if (/mobi|android|iphone|ipod|windows phone/.test(s)) return "mobile";
+  return "desktop";
+}
+
+async function trackPageview({ request, env, url }) {
+  const ipLimit = await consumeRateLimit(env, `pv:ip:${clientIp(request)}`, 120);
+  if (!ipLimit.allowed) return rateLimited(ipLimit);
+
+  const body = await readJson(request);
+  if (!body) return bad("Invalid request body.");
+  const path = cleanAnalyticsPath(body.path);
+  const visitorId = String(body.visitorId || "").trim().slice(0, 64);
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(visitorId)) return bad("Missing visitor id.");
+  const sessionId = /^[A-Za-z0-9_-]{8,64}$/.test(String(body.sessionId || "")) ? String(body.sessionId).slice(0, 64) : null;
+
+  // External referrer only, stripped to hostname (never store full URLs/paths).
+  let referrer = null;
+  const refRaw = String(body.referrer || "").trim().slice(0, 400);
+  if (refRaw) {
+    try {
+      const r = new URL(refRaw);
+      if (r.hostname && r.hostname !== url.hostname && !r.hostname.endsWith(".pages.dev")) {
+        referrer = r.hostname.slice(0, 120);
+      }
+    } catch {
+      referrer = null;
+    }
+  }
+
+  const token = readSessionToken(request);
+  const user = token ? await findUserByToken(env, token).catch(() => null) : null;
+  const cf = request.cf && typeof request.cf === "object" ? request.cf : null;
+  const country = cf && cf.country ? String(cf.country).slice(0, 8) : null;
+  const device = deviceFromUa(request.headers.get("user-agent"));
+
+  await env.DB.prepare(
+    "INSERT INTO page_views (path, referrer, visitor_id, session_id, user_id, country, device, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(path, referrer, visitorId, sessionId, user ? user.id : null, country, device, Date.now())
+    .run();
+  return json({ ok: true }, 201);
+}
+
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+async function adminAnalytics({ env, url }) {
+  const days = clampInt(url.searchParams.get("days"), 1, 90, 7);
+  const now = Date.now();
+  const istNow = new Date(now + IST_OFFSET_MS);
+  const todayStartIst = Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()) - IST_OFFSET_MS;
+  const rangeStart = todayStartIst - (days - 1) * 86400000;
+  // Site admins browsing their own app shouldn't inflate real-user traffic.
+  const human = "(user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE role = 'admin'))";
+
+  const totals = await env.DB.prepare(
+    `SELECT COUNT(*) AS views, COUNT(DISTINCT visitor_id) AS visitors, COUNT(DISTINCT session_id) AS sessions FROM page_views WHERE created_at >= ? AND ${human}`,
+  )
+    .bind(rangeStart)
+    .first();
+  const today = await env.DB.prepare(
+    `SELECT COUNT(*) AS views, COUNT(DISTINCT visitor_id) AS visitors FROM page_views WHERE created_at >= ? AND ${human}`,
+  )
+    .bind(todayStartIst)
+    .first();
+  const allTime = await env.DB.prepare(
+    `SELECT COUNT(*) AS views, COUNT(DISTINCT visitor_id) AS visitors FROM page_views WHERE ${human}`,
+  ).first();
+
+  const dayExpr = "date((created_at + 19800000) / 1000, 'unixepoch')";
+  const { results: seriesRows } = await env.DB.prepare(
+    `SELECT ${dayExpr} AS day, COUNT(*) AS views, COUNT(DISTINCT visitor_id) AS visitors
+     FROM page_views WHERE created_at >= ? AND ${human} GROUP BY day ORDER BY day`,
+  )
+    .bind(rangeStart)
+    .all();
+  const seriesMap = new Map((seriesRows || []).map((r) => [String(r.day), r]));
+  const series = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(todayStartIst - i * 86400000 + IST_OFFSET_MS).toISOString().slice(0, 10);
+    const r = seriesMap.get(d);
+    series.push({ day: d, views: r ? Number(r.views) : 0, visitors: r ? Number(r.visitors) : 0 });
+  }
+
+  const { results: routeRows } = await env.DB.prepare(
+    `SELECT path, COUNT(*) AS views, COUNT(DISTINCT visitor_id) AS visitors FROM page_views WHERE created_at >= ? AND ${human} GROUP BY path ORDER BY views DESC LIMIT 12`,
+  )
+    .bind(rangeStart)
+    .all();
+  const { results: refRows } = await env.DB.prepare(
+    `SELECT referrer, COUNT(*) AS views FROM page_views WHERE created_at >= ? AND referrer IS NOT NULL AND referrer <> '' AND ${human} GROUP BY referrer ORDER BY views DESC LIMIT 8`,
+  )
+    .bind(rangeStart)
+    .all();
+  const { results: countryRows } = await env.DB.prepare(
+    `SELECT COALESCE(country, '??') AS country, COUNT(*) AS views, COUNT(DISTINCT visitor_id) AS visitors FROM page_views WHERE created_at >= ? AND ${human} GROUP BY country ORDER BY views DESC LIMIT 8`,
+  )
+    .bind(rangeStart)
+    .all();
+
+  const usersTotal = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
+  const usersNew = await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE created_at >= ?").bind(rangeStart).first();
+
+  return json({
+    days,
+    timezone: "IST",
+    since: new Date(rangeStart).toISOString(),
+    generatedAt: now,
+    totals: {
+      views: Number(totals.views || 0),
+      visitors: Number(totals.visitors || 0),
+      sessions: Number(totals.sessions || 0),
+      todayViews: Number(today.views || 0),
+      todayVisitors: Number(today.visitors || 0),
+      allTimeViews: Number(allTime.views || 0),
+      allTimeVisitors: Number(allTime.visitors || 0),
+    },
+    users: { total: Number(usersTotal.n || 0), new: Number(usersNew.n || 0) },
+    series,
+    topRoutes: (routeRows || []).map((r) => ({ path: r.path, views: Number(r.views), visitors: Number(r.visitors) })),
+    referrers: (refRows || []).map((r) => ({ host: r.referrer, views: Number(r.views) })),
+    countries: (countryRows || []).map((r) => ({ country: r.country, views: Number(r.views), visitors: Number(r.visitors) })),
+  });
+}
+
 // --- Admin observability -----------------------------------------------------
 
 async function adminMetrics({ env, url }) {
@@ -2847,7 +2987,10 @@ const ROUTES = [
   { method: "POST", pattern: /^\/api\/ads\/start$/, handler: startAd },
   { method: "POST", pattern: /^\/api\/ads\/claim$/, handler: claimAd },
 
+  { method: "POST", pattern: /^\/api\/analytics\/pageview$/, handler: trackPageview, public: true },
+
   { method: "GET", pattern: /^\/api\/admin\/metrics$/, handler: adminMetrics, admin: true },
+  { method: "GET", pattern: /^\/api\/admin\/analytics$/, handler: adminAnalytics, admin: true },
 
   // Admin-only: delete any user, manage the blocked-username list.
   { method: "DELETE", pattern: /^\/api\/users\/(\d+)$/, handler: deleteUser, admin: true },

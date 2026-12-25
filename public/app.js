@@ -44,6 +44,7 @@ const state = {
     sessionDay: null,
     timerTodayTotal: 0,
     shopQuery: "",
+    analyticsDays: 7,
     trackerPending: {},
     lastSeg: null,
     lastId: null,
@@ -515,6 +516,50 @@ function parseHash() {
   return { seg: seg || "timer", id: id || null };
 }
 
+// --- First-party traffic analytics (cookie-less, no third-party scripts) ----
+
+let analyticsFirstFire = true;
+let lastTracked = { path: "", at: 0 };
+
+function analyticsStorageId(kind) {
+  const store = kind === "visitor" ? window.localStorage : window.sessionStorage;
+  const key = kind === "visitor" ? "padho_vid" : "padho_sid";
+  try {
+    let id = store.getItem(key);
+    if (id && /^[A-Za-z0-9_-]{8,64}$/.test(id)) return id;
+    id = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, "");
+    store.setItem(key, id);
+    return id;
+  } catch {
+    return "";
+  }
+}
+
+function trackPageview(path) {
+  const now = Date.now();
+  if (lastTracked.path === path && now - lastTracked.at < 4000) return;
+  lastTracked = { path, at: now };
+  try {
+    const visitorId = analyticsStorageId("visitor");
+    if (!visitorId) return;
+    const payload = JSON.stringify({
+      path,
+      visitorId,
+      sessionId: analyticsStorageId("session"),
+      referrer: analyticsFirstFire ? document.referrer || "" : "",
+    });
+    analyticsFirstFire = false;
+    fetch("/api/analytics/pageview", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    /* analytics must never break the app */
+  }
+}
+
 function skLine(w = "w60", cls = "") {
   return `<span class="sk sk-line ${w}${cls ? ` ${cls}` : ""}"></span>`;
 }
@@ -570,13 +615,15 @@ async function onRoute() {
   clearPageTimers();
   closeModal();
   const token = ++routeSeq;
+  const { seg, id } = parseHash();
   if (!state.user) {
+    trackPageview("/welcome");
     state.ui.lastSeg = null;
     state.ui.lastId = null;
     renderWelcome();
     return;
   }
-  const { seg, id } = parseHash();
+  trackPageview(seg === "group" && id ? `/group/${id}` : `/${seg}`);
   const routes = {
     timer: renderTimer,
     stats: renderStats,
@@ -2546,6 +2593,65 @@ async function resolveAdminReport(reportId, action) {
   await openAdminReports();
 }
 
+async function openAdminAnalytics() {
+  const days = state.ui.analyticsDays || 7;
+  const data = await api(`/api/admin/analytics?days=${days}`);
+  const t = data.totals || {};
+  const users = data.users || {};
+  const series = data.series || [];
+  const maxViews = Math.max(1, ...series.map((d) => d.views || 0));
+  const bars = series
+    .map(
+      (d) =>
+        `<div class="traffic-bar" title="${esc(d.day)} · ${d.views} views · ${d.visitors} visitors"><i style="height:${Math.max(2, Math.round(((d.views || 0) / maxViews) * 100))}%"></i><b>${d.views || 0}</b><span>${esc(String(d.day).slice(8))}</span></div>`,
+    )
+    .join("");
+  const topRoutes = (data.topRoutes || [])
+    .map(
+      (r) =>
+        `<div class="traffic-row"><code>${esc(r.path)}</code><span>${r.views} views · ${r.visitors} visitors</span></div>`,
+    )
+    .join("");
+  const refs = (data.referrers || []).map((r) => `<div class="traffic-row"><span>${esc(r.host)}</span><span>${r.views}</span></div>`).join("");
+  const countries = (data.countries || [])
+    .map((c) => `<div class="traffic-row"><span>${esc(c.country === "??" ? "Unknown" : c.country)}</span><span>${c.visitors} visitors · ${c.views} views</span></div>`)
+    .join("");
+  openModal(`
+    <div class="modal-head"><h3>📊 Traffic</h3><button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button></div>
+    <div class="traffic-tabs">
+      ${[7, 30, 90]
+        .map(
+          (n) =>
+            `<button type="button" class="mini-btn${n === days ? " active" : ""}" data-action="analytics-days" data-days="${n}">Last ${n} days</button>`,
+        )
+        .join("")}
+    </div>
+    <div class="traffic-stats">
+      <div class="traffic-stat"><span>Page views</span><strong>${t.views || 0}</strong><small>${days} days</small></div>
+      <div class="traffic-stat"><span>Unique visitors</span><strong>${t.visitors || 0}</strong><small>${days} days</small></div>
+      <div class="traffic-stat"><span>Today</span><strong>${t.todayViews || 0}</strong><small>${t.todayVisitors || 0} visitors</small></div>
+      <div class="traffic-stat"><span>All time</span><strong>${t.allTimeViews || 0}</strong><small>${t.allTimeVisitors || 0} visitors</small></div>
+    </div>
+    <p class="muted small traffic-note">👤 ${users.total || 0} registered users total · ${users.new || 0} new in the last ${days} days</p>
+    <div class="traffic-section">
+      <h4>Daily page views (IST)</h4>
+      <div class="traffic-chart">${bars || '<p class="muted small">No data yet.</p>'}</div>
+    </div>
+    <div class="traffic-section">
+      <h4>Top pages</h4>
+      ${topRoutes || '<p class="muted small">No page views yet.</p>'}
+    </div>
+    <div class="traffic-section">
+      <h4>Referrers</h4>
+      ${refs || '<p class="muted small">No external referrers yet.</p>'}
+    </div>
+    <div class="traffic-section">
+      <h4>Countries</h4>
+      ${countries || '<p class="muted small">No country data yet.</p>'}
+    </div>
+    <div class="modal-actions"><button class="btn btn-ghost" data-action="close-modal">Close</button></div>`);
+}
+
 function memberRowHtml(m, group) {
   let statusHtml;
   if (m.active && (m.status === "studying" || m.status === "away")) {
@@ -2844,7 +2950,7 @@ function openAccountModal() {
     <div class="account-wallet">
       <span class="wallet-coins"><b data-coin-count>${u.coins || 0}</b> coin${(u.coins || 0) === 1 ? "" : "s"} · 1 ad = 1 coin</span>
       <button type="button" class="btn btn-soft btn-sm" data-action="open-shop">Avatar studio →</button>
-      ${u.role === "admin" ? '<button type="button" class="btn btn-danger-soft btn-sm" data-action="open-admin-reports">🛡 Review reports</button>' : ""}
+      ${u.role === "admin" ? '<button type="button" class="btn btn-danger-soft btn-sm" data-action="open-admin-reports">🛡 Review reports</button><button type="button" class="btn btn-soft btn-sm" data-action="open-analytics">📊 Traffic</button>' : ""}
     </div>
     <form data-form="update-account" novalidate>
       <div class="field"><label for="acc-name">Display name</label><input id="acc-name" name="displayName" maxlength="30" value="${esc(u.displayName)}" required /></div>
@@ -3106,6 +3212,13 @@ async function handleAction(action, el, event) {
       break;
     case "open-admin-reports":
       await openAdminReports();
+      break;
+    case "open-analytics":
+      await openAdminAnalytics();
+      break;
+    case "analytics-days":
+      state.ui.analyticsDays = Number(el.dataset.days) || 7;
+      await openAdminAnalytics();
       break;
     case "dismiss-report":
       el.disabled = true;
