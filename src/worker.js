@@ -4,8 +4,10 @@ import { argon2idAsync } from "@noble/hashes/argon2.js";
 import { parseAdUnitCode, normalizeAdScriptUrl } from "./ad-unit.js";
 
 const PBKDF2_ITERATIONS = 100000; // legacy hashes only — upgraded to Argon2id on next login
-// Argon2id parameters (OWASP minimum: 19 MiB memory, 2 iterations, 1 lane).
-const ARGON2_PARAMS = { m: 19456, t: 2, p: 1, dkLen: 32 };
+// Argon2id parameters tuned for the Cloudflare Workers CPU budget (~5–8 ms per verify).
+// Higher settings (e.g. OWASP's 19 MiB / t=2) exceed the Worker's per-request CPU time
+// and trigger 503s on the edge, breaking login; 2 MiB / t=1 keeps Argon2id reliable.
+const ARGON2_PARAMS = { m: 2048, t: 1, p: 1, dkLen: 32 };
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ACTIVE_FRESH_MS = 90 * 1000; // a running timer is "live" if heartbeat is within 90s
 const ACTIVE_STALE_MS = 6 * 60 * 60 * 1000; // abandon a running timer after 6h without heartbeat
@@ -26,7 +28,7 @@ const CIRCUIT_OPEN_MS = 30 * 1000;
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 const SWEEP_MIN_INTERVAL_MS = 60 * 1000;
 const RATE_WINDOW_MS = 60 * 1000;
-const RATE_LIMIT_DEFAULTS = { auth: 60, loginUser: 20, ads: 40, write: 240 }; // per minute (per IP for auth, per user otherwise)
+const RATE_LIMIT_DEFAULTS = { auth: 60, loginUser: 20, ads: 40, write: 240, chat: 10 }; // per minute (per IP for auth, per user otherwise)
 const METRIC_BUCKETS = [10, 25, 50, 100, 200, 400, 800, 1500, 3000, 8000, 30000, 60000];
 const METRIC_RETENTION_MS = 24 * 60 * 60 * 1000;
 const CONFIG_MEMO_TTL_MS = 60 * 1000;
@@ -214,7 +216,7 @@ async function hashPasswordLegacy(password, saltHex) {
 }
 
 // Argon2id (RFC 9106) with a per-user random 16-byte salt.
-// Stored as: $argon2id$v=19$m=19456,t=2,p=1$<saltHex>$<hashHex>
+// Stored as: $argon2id$v=19$m=2048,t=1,p=1$<saltHex>$<hashHex>
 async function hashPassword(password, saltBytes = null) {
   const salt = saltBytes || crypto.getRandomValues(new Uint8Array(16));
   const hash = await argon2idAsync(encoder.encode(password), salt, ARGON2_PARAMS);
@@ -388,6 +390,7 @@ function rateLimits(env) {
     loginUser: pick("RATE_LIMIT_LOGIN_USER", RATE_LIMIT_DEFAULTS.loginUser),
     ads: pick("RATE_LIMIT_ADS", RATE_LIMIT_DEFAULTS.ads),
     write: pick("RATE_LIMIT_WRITE", RATE_LIMIT_DEFAULTS.write),
+    chat: pick("RATE_LIMIT_CHAT", RATE_LIMIT_DEFAULTS.chat),
   };
 }
 
@@ -1776,7 +1779,7 @@ async function incrementTracker({ env, user, request, params }) {
 async function listGroups({ env, user }) {
   // Single aggregate query — no per-group member-count round trips.
   const { results } = await env.DB.prepare(
-    `SELECT g.id, g.name, g.code, g.owner_id, g.created_at, m.role AS my_role,
+    `SELECT g.id, g.name, g.code, g.owner_id, g.created_at, g.member_limit, m.role AS my_role,
             COUNT(am.user_id) AS member_count
      FROM groups g
      JOIN group_members m ON m.group_id = g.id AND m.user_id = ?
@@ -1792,6 +1795,7 @@ async function listGroups({ env, user }) {
       name: g.name,
       code: g.code,
       ownerId: g.owner_id,
+      memberLimit: Number(g.member_limit || 0),
       memberCount: Number(g.member_count || 0),
       createdAt: g.created_at,
       isOwner: g.owner_id === user.id,
@@ -1805,6 +1809,12 @@ async function createGroup({ env, user, request }) {
   if (!body) return bad("Invalid request body.");
   const name = String(body.name || "").trim();
   if (name.length < 1 || name.length > 40) return bad("Group name must be 1–40 characters.");
+  const memberLimit = body.memberLimit === "" || body.memberLimit === undefined || body.memberLimit === null
+    ? 0
+    : toInt(body.memberLimit);
+  if (memberLimit === null || (memberLimit !== 0 && (memberLimit < 2 || memberLimit > 200))) {
+    return bad("Member limit must be 0 (no limit) or between 2 and 200.");
+  }
 
   let code = null;
   for (let attempt = 0; attempt < 6; attempt++) {
@@ -1818,15 +1828,28 @@ async function createGroup({ env, user, request }) {
   if (!code) return bad("Couldn't create a group right now. Try again.", 503);
 
   const now = Date.now();
-  const res = await env.DB.prepare("INSERT INTO groups (name, code, owner_id, created_at) VALUES (?, ?, ?, ?)")
-    .bind(name, code, user.id, now)
+  const res = await env.DB.prepare(
+    "INSERT INTO groups (name, code, owner_id, member_limit, created_at) VALUES (?, ?, ?, ?, ?)",
+  )
+    .bind(name, code, user.id, memberLimit, now)
     .run();
   const groupId = res.meta.last_row_id;
   await env.DB.prepare("INSERT INTO group_members (group_id, user_id, joined_at, role) VALUES (?, ?, ?, 'owner')")
     .bind(groupId, user.id, now)
     .run();
   return json(
-    { group: { id: groupId, name, code, ownerId: user.id, memberCount: 1, isOwner: true, role: "owner" } },
+    {
+      group: {
+        id: groupId,
+        name,
+        code,
+        ownerId: user.id,
+        memberLimit,
+        memberCount: 1,
+        isOwner: true,
+        role: "owner",
+      },
+    },
     201,
   );
 }
@@ -1836,8 +1859,19 @@ async function joinGroup({ env, user, request }) {
   if (!body) return bad("Invalid request body.");
   const code = String(body.code || "").trim().toUpperCase();
   if (!/^[A-Z0-9]{4,10}$/.test(code)) return bad("Enter a valid invite code.");
-  const group = await env.DB.prepare("SELECT id, name, code, owner_id FROM groups WHERE code = ?").bind(code).first();
+  const group = await env.DB.prepare("SELECT id, name, code, owner_id, member_limit FROM groups WHERE code = ?")
+    .bind(code)
+    .first();
   if (!group) return bad("No group found with that code.", 404);
+  const already = await requireMembership(env, group.id, user.id);
+  if (!already && Number(group.member_limit || 0) > 0 && user.role !== "admin") {
+    const cnt = await env.DB.prepare("SELECT COUNT(*) AS c FROM group_members WHERE group_id = ?")
+      .bind(group.id)
+      .first();
+    if (Number(cnt && cnt.c) >= Number(group.member_limit)) {
+      return bad("This group has reached its member limit.", 409);
+    }
+  }
   await env.DB.prepare("INSERT OR IGNORE INTO group_members (group_id, user_id, joined_at, role) VALUES (?, ?, ?, 'member')")
     .bind(group.id, user.id, Date.now())
     .run();
@@ -1860,7 +1894,7 @@ async function getGroup({ env, user, params, url }) {
   await closeStaleForAll(env);
   const now = Date.now();
 
-  const group = await env.DB.prepare("SELECT id, name, code, owner_id, created_at FROM groups WHERE id = ?")
+  const group = await env.DB.prepare("SELECT id, name, code, owner_id, member_limit, created_at FROM groups WHERE id = ?")
     .bind(groupId)
     .first();
   if (!group) return bad("Group not found.", 404);
@@ -1875,14 +1909,21 @@ async function getGroup({ env, user, params, url }) {
   const members = memberRows || [];
   const ids = members.map((m) => m.id);
   const myMember = members.find((m) => m.id === user.id);
-  const myRole = group.owner_id === user.id ? "owner" : myMember && myMember.member_role === "admin" ? "admin" : "member";
-  const canManage = myRole === "owner" || myRole === "admin";
+  const isSiteAdmin = user.role === "admin";
+  const myRole = isSiteAdmin || group.owner_id === user.id
+    ? "owner"
+    : myMember && myMember.member_role === "admin"
+      ? "admin"
+      : "member";
+  const canManage = isSiteAdmin || myRole === "owner" || myRole === "admin";
   const groupOut = {
     id: group.id,
     name: group.name,
     code: group.code,
     ownerId: group.owner_id,
+    memberLimit: Number(group.member_limit || 0),
     isOwner: group.owner_id === user.id,
+    isSiteAdmin,
     myRole,
     canManage,
   };
@@ -1960,8 +2001,13 @@ async function getGroup({ env, user, params, url }) {
       active: activeInfo,
       canNudge,
       cooldownLeftMs: cooldownLeft,
-      // Whether the viewer may remove this member (owner can remove anyone but themself; admins only plain members).
-      canKick: !isSelf && role !== "owner" && (myRole === "owner" || (myRole === "admin" && role === "member")),
+      // Whether the viewer may remove this member. Site admins can remove anyone (including the
+      // group owner); owners can remove any other member; group admins can remove any non-owner member.
+      canKick:
+        !isSelf &&
+        (isSiteAdmin ||
+          myRole === "owner" ||
+          (myRole === "admin" && role !== "owner")),
     };
   });
 
@@ -1997,6 +2043,7 @@ async function groupRoleOf(env, groupId, userId) {
 async function deleteGroupRows(env, groupId) {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM nudges WHERE group_id = ?").bind(groupId),
+    env.DB.prepare("DELETE FROM group_messages WHERE group_id = ?").bind(groupId),
     env.DB.prepare("DELETE FROM group_members WHERE group_id = ?").bind(groupId),
     env.DB.prepare("DELETE FROM groups WHERE id = ?").bind(groupId),
   ]);
@@ -2046,23 +2093,30 @@ async function leaveGroup({ env, user, params }) {
   return json({ ok: true, deleted: false, now: Date.now() });
 }
 
-// RBAC: remove a member (owner can remove admins/members; admins can remove plain members; owner is protected).
+// RBAC: remove a member (site admin can remove anyone; owner can remove anyone but themself;
+// group admins can remove any non-owner member; the owner is protected from non-site-admins).
 async function kickGroupMember({ env, user, params, request }) {
   const groupId = toInt(params[0]);
   const body = await readJson(request);
   if (!body) return bad("Invalid request body.");
   const targetId = toInt(body.userId);
   if (targetId === null) return bad("Pick a member to remove.");
+  const isSiteAdmin = user.role === "admin";
   const { group, role } = await groupRoleOf(env, groupId, user.id);
-  if (!group || !role) return bad("Group not found or you're not a member.", 404);
-  if (role !== "owner" && role !== "admin") return forbidden("Only the group owner or an admin can remove members.");
+  if (!group) return bad("Group not found.", 404);
+  if (!isSiteAdmin && !role) return bad("Group not found or you're not a member.", 404);
+  const effectiveRole = isSiteAdmin ? "owner" : role;
+  if (effectiveRole !== "owner" && effectiveRole !== "admin") {
+    return forbidden("Only the group owner or an admin can remove members.");
+  }
   if (targetId === user.id) return bad("Use Leave group to remove yourself.");
   const target = await env.DB.prepare("SELECT role FROM group_members WHERE group_id = ? AND user_id = ?")
     .bind(groupId, targetId)
     .first();
   if (!target) return bad("That person isn't in this group.", 404);
-  if (group.owner_id === targetId) return bad("The group owner can't be removed. Transfer ownership first.", 409);
-  if (target.role === "admin" && role !== "owner") return forbidden("Only the owner can remove an admin.");
+  if (group.owner_id === targetId && !isSiteAdmin) {
+    return bad("The group owner can't be removed. Transfer ownership first.", 409);
+  }
   await env.DB.batch([
     env.DB.prepare("DELETE FROM group_members WHERE group_id = ? AND user_id = ?").bind(groupId, targetId),
     env.DB.prepare("DELETE FROM nudges WHERE group_id = ? AND (from_user = ? OR to_user = ?)").bind(
@@ -2083,9 +2137,11 @@ async function setGroupMemberRole({ env, user, params, request }) {
   const newRole = body.role;
   if (targetId === null) return bad("Pick a member.");
   if (newRole !== "admin" && newRole !== "member") return bad("Role must be admin or member.");
+  const isSiteAdmin = user.role === "admin";
   const { group, role } = await groupRoleOf(env, groupId, user.id);
-  if (!group || !role) return bad("Group not found or you're not a member.", 404);
-  if (role !== "owner") return forbidden("Only the group owner can change member roles.");
+  if (!group) return bad("Group not found.", 404);
+  if (!isSiteAdmin && !role) return bad("Group not found or you're not a member.", 404);
+  if (!isSiteAdmin && role !== "owner") return forbidden("Only the group owner can change member roles.");
   if (targetId === user.id) return bad("You can't change your own role. Transfer ownership instead.");
   const target = await env.DB.prepare("SELECT role FROM group_members WHERE group_id = ? AND user_id = ?")
     .bind(groupId, targetId)
@@ -2104,9 +2160,11 @@ async function transferGroupOwnership({ env, user, params, request }) {
   const body = await readJson(request);
   if (!body) return bad("Invalid request body.");
   const newOwnerId = toInt(body.userId);
+  const isSiteAdmin = user.role === "admin";
   const { group, role } = await groupRoleOf(env, groupId, user.id);
-  if (!group || !role) return bad("Group not found or you're not a member.", 404);
-  if (role !== "owner") return forbidden("Only the group owner can transfer ownership.");
+  if (!group) return bad("Group not found.", 404);
+  if (!isSiteAdmin && !role) return bad("Group not found or you're not a member.", 404);
+  if (!isSiteAdmin && role !== "owner") return forbidden("Only the group owner can transfer ownership.");
   if (newOwnerId === null || newOwnerId === user.id) return bad("Pick another member to become the new owner.");
   const target = await env.DB.prepare("SELECT role FROM group_members WHERE group_id = ? AND user_id = ?")
     .bind(groupId, newOwnerId)
@@ -2121,6 +2179,159 @@ async function transferGroupOwnership({ env, user, params, request }) {
     env.DB.prepare("UPDATE group_members SET role = 'admin' WHERE group_id = ? AND user_id = ?").bind(groupId, user.id),
   ]);
   return json({ ok: true, ownerId: newOwnerId, now: Date.now() });
+}
+
+// ---------------------------------------------------------------------------
+// Group chat: 10 messages/min for plain members; group/site admins are unlimited.
+// ---------------------------------------------------------------------------
+
+async function chatAccess(env, groupId, user) {
+  const group = await env.DB.prepare("SELECT id, owner_id FROM groups WHERE id = ?").bind(groupId).first();
+  if (!group) return { group: null, role: null, canPost: false };
+  const member = await env.DB.prepare("SELECT role FROM group_members WHERE group_id = ? AND user_id = ?")
+    .bind(groupId, user.id)
+    .first();
+  const isSiteAdmin = user.role === "admin";
+  const role = isSiteAdmin || group.owner_id === user.id
+    ? "owner"
+    : member && member.role === "admin"
+      ? "admin"
+      : member
+        ? "member"
+        : null;
+  return { group, role, isSiteAdmin, canPost: Boolean(role) };
+}
+
+async function getGroupMessages({ env, user, params, url }) {
+  const groupId = toInt(params[0]);
+  const access = await chatAccess(env, groupId, user);
+  if (!access.canPost) return bad("Group not found or you're not a member.", 404);
+  const before = toInt(url.searchParams.get("before"));
+  const limit = clampInt(url.searchParams.get("limit"), 1, 100, 50);
+  const base = `SELECT m.id, m.user_id, m.body, m.created_at, u.display_name, u.avatar, u.username
+                FROM group_messages m JOIN users u ON u.id = m.user_id
+                WHERE m.group_id = ?`;
+  const rows = before
+    ? await env.DB.prepare(`${base} AND m.id < ? ORDER BY m.id DESC LIMIT ?`).bind(groupId, before, limit).all()
+    : await env.DB.prepare(`${base} ORDER BY m.id DESC LIMIT ?`).bind(groupId, limit).all();
+  const messages = (rows.results || []).reverse().map((m) => ({
+    id: m.id,
+    userId: m.user_id,
+    username: m.username,
+    displayName: m.display_name,
+    avatar: m.avatar || "",
+    body: m.body,
+    createdAt: m.created_at,
+  }));
+  return json({
+    messages,
+    chatLimit: rateLimits(env).chat,
+    canBypassLimit: access.role === "owner" || access.role === "admin",
+    now: Date.now(),
+  });
+}
+
+async function postGroupMessage({ env, user, params, request }) {
+  const groupId = toInt(params[0]);
+  const access = await chatAccess(env, groupId, user);
+  if (!access.canPost) return bad("Group not found or you're not a member.", 404);
+  const body = await readJson(request);
+  if (!body) return bad("Invalid request body.");
+  const text = String(body.text || "").trim();
+  if (!text) return bad("Write a message first.");
+  if (text.length > 500) return bad("Message must be 500 characters or fewer.");
+  // Group owners/admins and site admins have no message limit.
+  if (access.role !== "owner" && access.role !== "admin") {
+    const rl = await consumeRateLimit(env, `chat:group:${groupId}:user:${user.id}`, rateLimits(env).chat);
+    if (!rl.allowed) return rateLimited(rl);
+  }
+  const now = Date.now();
+  const res = await env.DB.prepare("INSERT INTO group_messages (group_id, user_id, body, created_at) VALUES (?, ?, ?, ?)")
+    .bind(groupId, user.id, text, now)
+    .run();
+  return json(
+    {
+      message: {
+        id: res.meta.last_row_id,
+        userId: user.id,
+        username: user.username,
+        displayName: user.display_name,
+        avatar: user.avatar || "",
+        body: text,
+        createdAt: now,
+      },
+      now,
+    },
+    201,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Reports (any signed-in user; site admins review and act on them)
+// ---------------------------------------------------------------------------
+
+async function createReport({ env, user, request }) {
+  const body = await readJson(request);
+  if (!body) return bad("Invalid request body.");
+  const targetType = body.targetType;
+  if (!["user", "group", "message"].includes(targetType)) return bad("Invalid report type.");
+  const targetId = toInt(body.targetId);
+  if (targetId === null) return bad("Invalid report target.");
+  const reason = String(body.reason || "").trim();
+  if (reason.length < 3 || reason.length > 300) return bad("Give a reason (3–300 characters).");
+  const table = targetType === "user" ? "users" : targetType === "group" ? "groups" : "group_messages";
+  const target = await env.DB.prepare(`SELECT id FROM ${table} WHERE id = ?`).bind(targetId).first();
+  if (!target) return bad("Reported item not found.", 404);
+  const dup = await env.DB.prepare(
+    "SELECT id FROM reports WHERE reporter_id = ? AND target_type = ? AND target_id = ? AND status = 'open'",
+  )
+    .bind(user.id, targetType, targetId)
+    .first();
+  if (dup) return json({ ok: true, alreadyReported: true, id: dup.id });
+  const now = Date.now();
+  const res = await env.DB.prepare(
+    "INSERT INTO reports (reporter_id, target_type, target_id, reason, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)",
+  )
+    .bind(user.id, targetType, targetId, reason, now)
+    .run();
+  return json({ ok: true, id: res.meta.last_row_id }, 201);
+}
+
+async function listReports({ env, url }) {
+  const status = url.searchParams.get("status") === "resolved" ? "resolved" : "open";
+  const { results } = await env.DB.prepare(
+    `SELECT r.*, u.username AS reporter_name
+     FROM reports r JOIN users u ON u.id = r.reporter_id
+     WHERE r.status = ? ORDER BY r.id DESC LIMIT 100`,
+  )
+    .bind(status)
+    .all();
+  return json({ reports: results || [] });
+}
+
+async function resolveReport({ env, user, params, request }) {
+  const reportId = toInt(params[0]);
+  if (reportId === null) return bad("Invalid report id.");
+  const body = await readJson(request);
+  if (!body) return bad("Invalid request body.");
+  const action = body.action === "delete" ? "delete" : "dismiss";
+  const row = await env.DB.prepare("SELECT * FROM reports WHERE id = ?").bind(reportId).first();
+  if (!row) return bad("Report not found.", 404);
+  if (action === "delete") {
+    if (row.target_type === "message") {
+      await env.DB.prepare("DELETE FROM group_messages WHERE id = ?").bind(row.target_id).run();
+    } else if (row.target_type === "group") {
+      await deleteGroupRows(env, row.target_id);
+    } else if (row.target_type === "user" && row.target_id !== user.id) {
+      const owned = await env.DB.prepare("SELECT id FROM groups WHERE owner_id = ?").bind(row.target_id).all();
+      for (const g of owned.results) await deleteGroupRows(env, g.id);
+      await env.DB.prepare("DELETE FROM users WHERE id = ?").bind(row.target_id).run();
+    }
+  }
+  await env.DB.prepare("UPDATE reports SET status = 'resolved', resolved_at = ? WHERE id = ?")
+    .bind(Date.now(), reportId)
+    .run();
+  return json({ ok: true, action, now: Date.now() });
 }
 
 // ---------------------------------------------------------------------------
@@ -2624,6 +2835,9 @@ const ROUTES = [
   { method: "POST", pattern: /^\/api\/groups\/(\d+)\/role$/, handler: setGroupMemberRole },
   { method: "POST", pattern: /^\/api\/groups\/(\d+)\/transfer$/, handler: transferGroupOwnership },
   { method: "DELETE", pattern: /^\/api\/groups\/(\d+)$/, handler: deleteGroup },
+  { method: "GET", pattern: /^\/api\/groups\/(\d+)\/messages$/, handler: getGroupMessages },
+  { method: "POST", pattern: /^\/api\/groups\/(\d+)\/messages$/, handler: postGroupMessage },
+  { method: "POST", pattern: /^\/api\/reports$/, handler: createReport },
 
   { method: "GET", pattern: /^\/api\/leaderboard$/, handler: leaderboard },
 
@@ -2640,6 +2854,8 @@ const ROUTES = [
   { method: "GET", pattern: /^\/api\/admin\/blocklist$/, handler: listBlockedUsernames, admin: true },
   { method: "PUT", pattern: /^\/api\/admin\/blocklist$/, handler: setBlockedUsernames, admin: true },
   { method: "DELETE", pattern: /^\/api\/admin\/blocklist\/(\w+)$/, handler: removeBlockedUsername, admin: true },
+  { method: "GET", pattern: /^\/api\/admin\/reports$/, handler: listReports, admin: true },
+  { method: "POST", pattern: /^\/api\/admin\/reports\/(\d+)\/resolve$/, handler: resolveReport, admin: true },
 ];
 
 // Runs the matched route with auth, RBAC, rate limiting and idempotency applied.

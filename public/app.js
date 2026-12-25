@@ -2266,8 +2266,18 @@ async function renderGroups(id, token) {
     <div class="group-forms">
       <form class="card group-form" data-form="create-group" novalidate>
         <h2>Create a group</h2>
-        <p class="muted small">Start a room and invite friends with a code.</p>
-        <div class="inline-form"><input class="input" name="name" maxlength="40" placeholder="e.g. UPSC 2027 Squad" required /><button class="btn btn-primary" type="submit">Create</button></div>
+        <p class="muted small">Start a room, set an optional member limit, and invite friends with a code.</p>
+        <div class="inline-form">
+          <input class="input" name="name" maxlength="40" placeholder="e.g. UPSC 2027 Squad" required />
+          <select class="input" name="memberLimit" aria-label="Member limit">
+            <option value="0">No member limit</option>
+            <option value="10">Max 10 members</option>
+            <option value="25">Max 25 members</option>
+            <option value="50">Max 50 members</option>
+            <option value="100">Max 100 members</option>
+          </select>
+          <button class="btn btn-primary" type="submit">Create</button>
+        </div>
         <p class="form-error" data-form-error></p>
       </form>
       <form class="card group-form" data-form="join-group" novalidate>
@@ -2285,7 +2295,7 @@ async function renderGroups(id, token) {
                 <div class="group-avatar">${esc((g.name.trim().charAt(0) || "G").toUpperCase())}</div>
                 <div class="group-card-body">
                   <h3>${esc(g.name)}</h3>
-                  <p class="muted small">${g.memberCount} member${g.memberCount === 1 ? "" : "s"} · Code <span class="code-chip">${esc(g.code)}</span>${g.role === "owner" || g.isOwner ? " · You're the owner" : g.role === "admin" ? " · You're an admin" : ""}</p>
+                  <p class="muted small">${g.memberCount} member${g.memberCount === 1 ? "" : "s"}${g.memberLimit ? ` / ${g.memberLimit} max` : ""} · Code <span class="code-chip">${esc(g.code)}</span>${g.role === "owner" || g.isOwner ? " · You're the owner" : g.role === "admin" ? " · You're an admin" : ""}</p>
                 </div>
                 <span class="group-arrow">→</span>
               </a>`,
@@ -2302,7 +2312,10 @@ async function submitCreateGroup(form) {
   const btn = form.querySelector('button[type="submit"]');
   setBusy(btn, true);
   try {
-    const data = await api("/api/groups", { method: "POST", body: { name } });
+    const data = await api("/api/groups", {
+      method: "POST",
+      body: { name, memberLimit: Number(fd.get("memberLimit") || 0) },
+    });
     toast(`Group "${data.group.name}" created 🎉`, "success");
     location.hash = `#/group/${data.group.id}`;
   } finally {
@@ -2326,10 +2339,13 @@ async function submitJoinGroup(form) {
 }
 
 async function renderGroupDetail(groupId, token) {
+  state.ui.chatMessages = [];
+  state.ui.chatGroupId = groupId;
   const data = await api(`/api/groups/${groupId}?day=${studyDayKey()}`);
   if (token !== routeSeq) return;
   state.ui.groupCache = data;
   drawGroupDetail(data);
+  loadGroupChat(groupId);
   handleIncomingNudges(data.nudgesToMe || []);
 
   registerInterval(async () => {
@@ -2340,6 +2356,7 @@ async function renderGroupDetail(groupId, token) {
       state.ui.groupCache = fresh;
       drawGroupDetail(fresh);
       handleIncomingNudges(fresh.nudgesToMe || []);
+      loadGroupChat(groupId);
     } catch {
       /* keep last snapshot */
     }
@@ -2359,11 +2376,13 @@ function drawGroupDetail(data) {
   const myRole = group.myRole || (group.isOwner ? "owner" : "member");
   const canManage = Boolean(group.canManage);
   const roleNote =
-    myRole === "owner"
-      ? "You own this group — promote admins, remove members, transfer ownership or delete it."
-      : myRole === "admin"
-        ? "You're a group admin — you can remove plain members. Only the owner can change roles."
-        : "Invite friends with the code above.";
+    group.isSiteAdmin
+      ? "Site admin — full access: remove any member, manage roles, chat without limits, and review reports."
+      : myRole === "owner"
+        ? "You own this group — promote admins, remove members, chat without limits, transfer ownership or delete it."
+        : myRole === "admin"
+          ? "You're a group admin — remove any non-owner member, chat without limits, and report abuse."
+          : "Invite friends with the code above. Chat is limited to 10 messages/min unless you're a group admin.";
   page.innerHTML = `
     <a class="back-link" href="#/groups">← All groups</a>
     <section class="page-head">
@@ -2381,10 +2400,24 @@ function drawGroupDetail(data) {
     </section>
     <div class="card members-card">
       <div class="card-head">
-        <h2>Members (${members.length})</h2>
+        <h2>Members (${members.length}${group.memberLimit ? ` / ${group.memberLimit}` : ""})</h2>
         <span class="live-note"><span class="pulse-dot"></span> Live · updates every 10s</span>
       </div>
       <ul class="member-list">${members.map((m) => memberRowHtml(m, group)).join("")}</ul>
+    </div>
+    <div class="card chat-card">
+      <div class="card-head">
+        <h2>Group chat</h2>
+        <div class="chat-head-side">
+          <span class="muted small" data-chat-note>Loading…</span>
+          <button class="mini-btn" data-action="report-group" data-group="${group.id}" data-name="${esc(group.name)}" title="Report this group">Report</button>
+        </div>
+      </div>
+      <div class="chat-messages" data-chat-list>${(state.ui.chatMessages || []).map(chatMessageHtml).join("")}</div>
+      <form class="chat-form" data-form="group-chat" data-group="${group.id}" novalidate>
+        <input class="input" name="text" maxlength="500" placeholder="Message the group…" autocomplete="off" required />
+        <button class="btn btn-primary btn-sm" type="submit">Send</button>
+      </form>
     </div>
     <div class="group-foot">
       <p class="muted small">Statuses refresh automatically. You can nudge a resting friend once every 3 hours — and you can turn nudges off in your account settings.${canManage ? " Management controls appear next to the people you can manage." : ""}</p>
@@ -2394,6 +2427,123 @@ function drawGroupDetail(data) {
       </div>
     </div>`;
   globalTick();
+}
+
+function chatMessageHtml(m) {
+  const mine = state.user && m.userId === state.user.id;
+  return `<div class="chat-msg ${mine ? "mine" : ""}">
+    <div class="chat-msg-head">
+      <strong>${esc(m.displayName)}</strong>
+      <span class="muted small">${fmtClock(m.createdAt)}</span>
+      ${!mine ? `<button class="chat-report" data-action="report-message" data-msg="${m.id}" data-name="${esc(m.displayName)}" title="Report message">⚑</button>` : ""}
+    </div>
+    <p>${esc(m.body)}</p>
+  </div>`;
+}
+
+async function loadGroupChat(groupId) {
+  try {
+    const data = await api(`/api/groups/${groupId}/messages`);
+    if (state.ui.chatGroupId !== groupId) return;
+    state.ui.chatMessages = data.messages || [];
+    const list = document.querySelector("[data-chat-list]");
+    if (list) {
+      list.innerHTML = state.ui.chatMessages.length
+        ? state.ui.chatMessages.map(chatMessageHtml).join("")
+        : '<p class="muted small chat-empty">No messages yet — say hello 👋</p>';
+      list.scrollTop = list.scrollHeight;
+    }
+    const note = document.querySelector("[data-chat-note]");
+    if (note) {
+      note.textContent = data.canBypassLimit
+        ? "Admin · no message limit"
+        : `${data.chatLimit || 10} msgs/min limit · admins unlimited`;
+    }
+  } catch {
+    /* keep last chat snapshot */
+  }
+}
+
+async function submitGroupChat(form) {
+  const groupId = Number(form.dataset.group);
+  const fd = new FormData(form);
+  const text = String(fd.get("text") || "").trim();
+  if (!text) return;
+  const input = form.querySelector('input[name="text"]');
+  const btn = form.querySelector('button[type="submit"]');
+  setBusy(btn, true);
+  try {
+    await api(`/api/groups/${groupId}/messages`, { method: "POST", body: { text } });
+    if (input) input.value = "";
+    await loadGroupChat(groupId);
+  } catch (err) {
+    toast(err.message || "Couldn't send message", "error");
+  } finally {
+    setBusy(btn, false);
+    if (input && input.isConnected) input.focus();
+  }
+}
+
+function openReportModal(targetType, targetId, label) {
+  openModal(`
+    <div class="modal-head"><h3>Report ${esc(label)}</h3><button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button></div>
+    <p class="muted small">Tell the site admin what's wrong (inappropriate name, chat abuse, spam, etc.). Reports are reviewed by the site admin.</p>
+    <form data-form="report-form" novalidate>
+      <div class="field"><label for="report-reason">Reason</label>
+        <textarea id="report-reason" name="reason" class="input" rows="3" maxlength="300" placeholder="Describe the issue…" required></textarea></div>
+      <p class="form-error" data-form-error></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
+        <button type="submit" class="btn btn-danger" data-type="${esc(targetType)}" data-id="${esc(targetId)}">Submit report</button>
+      </div>
+    </form>`);
+}
+
+async function submitReportForm(form) {
+  const btn = form.querySelector('button[type="submit"]');
+  const reason = String(new FormData(form).get("reason") || "").trim();
+  if (reason.length < 3) throw new Error("Give a short reason (at least 3 characters).");
+  setBusy(btn, true);
+  try {
+    await api("/api/reports", {
+      method: "POST",
+      body: { targetType: btn.dataset.type, targetId: Number(btn.dataset.id), reason },
+    });
+    closeModal();
+    toast("Report sent to the site admin 🛡", "success");
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+async function openAdminReports() {
+  const data = await api("/api/admin/reports");
+  const reports = data.reports || [];
+  openModal(`
+    <div class="modal-head"><h3>🛡 Reports (${reports.length})</h3><button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button></div>
+    ${
+      reports.length
+        ? `<div class="report-list">${reports
+            .map(
+              (r) => `<div class="report-item">
+                <p><span class="tag owner">${esc(r.target_type)} #${r.target_id}</span> <span class="muted small">by @${esc(r.reporter_name)}</span></p>
+                <p>${esc(r.reason)}</p>
+                <div class="report-actions">
+                  <button class="mini-btn" data-action="dismiss-report" data-id="${r.id}">Dismiss</button>
+                  <button class="mini-btn danger" data-action="delete-report" data-id="${r.id}">Delete content</button>
+                </div>
+              </div>`,
+            )
+            .join("")}</div>`
+        : '<p class="muted">No open reports. All clear ✅</p>'
+    }
+    <div class="modal-actions"><button class="btn btn-ghost" data-action="close-modal">Close</button></div>`);
+}
+
+async function resolveAdminReport(reportId, action) {
+  await api(`/api/admin/reports/${reportId}/resolve`, { method: "POST", body: { action } });
+  toast(action === "delete" ? "Reported content deleted" : "Report dismissed", "success");
+  await openAdminReports();
 }
 
 function memberRowHtml(m, group) {
@@ -2435,6 +2585,11 @@ function memberRowHtml(m, group) {
     if (m.canKick) {
       btns.push(
         `<button class="mini-btn danger" data-action="kick-member" data-group="${group.id}" data-user="${m.userId}" data-name="${esc(m.displayName)}" title="Remove from group">Kick</button>`,
+      );
+    }
+    if (!m.isSelf) {
+      btns.push(
+        `<button class="mini-btn" data-action="report-user" data-id="${m.userId}" data-name="${esc(m.displayName)}" title="Report member">Report</button>`,
       );
     }
     if (btns.length) manageHtml = `<div class="member-actions">${btns.join("")}</div>`;
@@ -2689,6 +2844,7 @@ function openAccountModal() {
     <div class="account-wallet">
       <span class="wallet-coins"><b data-coin-count>${u.coins || 0}</b> coin${(u.coins || 0) === 1 ? "" : "s"} · 1 ad = 1 coin</span>
       <button type="button" class="btn btn-soft btn-sm" data-action="open-shop">Avatar studio →</button>
+      ${u.role === "admin" ? '<button type="button" class="btn btn-danger-soft btn-sm" data-action="open-admin-reports">🛡 Review reports</button>' : ""}
     </div>
     <form data-form="update-account" novalidate>
       <div class="field"><label for="acc-name">Display name</label><input id="acc-name" name="displayName" maxlength="30" value="${esc(u.displayName)}" required /></div>
@@ -2939,6 +3095,35 @@ async function handleAction(action, el, event) {
       el.disabled = true;
       await actionDeleteGroup(Number(el.dataset.group));
       break;
+    case "report-user":
+      openReportModal("user", el.dataset.id, el.dataset.name || "member");
+      break;
+    case "report-group":
+      openReportModal("group", el.dataset.group, el.dataset.name || "group");
+      break;
+    case "report-message":
+      openReportModal("message", el.dataset.msg, `${el.dataset.name || "member"}'s message`);
+      break;
+    case "open-admin-reports":
+      await openAdminReports();
+      break;
+    case "dismiss-report":
+      el.disabled = true;
+      await resolveAdminReport(Number(el.dataset.id), "dismiss");
+      break;
+    case "delete-report":
+      openConfirmModal({
+        title: "Delete reported content?",
+        message: "This permanently removes the reported message, group, or user account.",
+        confirmLabel: "Delete content",
+        action: "confirm-delete-report",
+        attrs: { id: el.dataset.id },
+      });
+      break;
+    case "confirm-delete-report":
+      el.disabled = true;
+      await resolveAdminReport(Number(el.dataset.id), "delete");
+      break;
   }
 }
 
@@ -2973,6 +3158,12 @@ async function handleFormSubmit(form) {
         break;
       case "join-group":
         await submitJoinGroup(form);
+        break;
+      case "group-chat":
+        await submitGroupChat(form);
+        break;
+      case "report-form":
+        await submitReportForm(form);
         break;
       case "update-account":
         await submitAccountForm(form);

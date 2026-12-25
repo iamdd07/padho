@@ -205,7 +205,9 @@ All endpoints are under `/api`. `POST`/`PATCH` require `Content-Type: applicatio
 | Sessions & stats | `GET /api/sessions?day=&limit=&offset=&order=desc` (paginated: `{ sessions, total, limit, offset, hasMore }`; default order oldest-first, `order=desc` newest-first), `POST /api/sessions`, `GET /api/stats?from=&to=` |
 | To-dos | `GET/POST /api/todos?day=`, `PATCH/DELETE /api/todos/:id`, `POST /api/todos/carry` |
 | Trackers | `GET/POST /api/trackers?day=`, `PATCH/DELETE /api/trackers/:id`, `POST /api/trackers/:id/increment` (`{ day?, delta? }`) |
-| Groups | `GET/POST /api/groups`, `POST /api/groups/join`, `GET /api/groups/:id?day=`, `POST /api/groups/:id/leave`, `POST /api/groups/:id/nudge`, `POST /api/groups/:id/kick` (`{ userId }`), `POST /api/groups/:id/role` (`{ userId, role: "admin" \| "member" }`, owner only), `POST /api/groups/:id/transfer` (`{ userId }`, owner only), `DELETE /api/groups/:id` (owner only; site admins can delete any group) |
+| Groups | `GET/POST /api/groups` (`POST` accepts `memberLimit`: `0` = unlimited, else `2–200`), `POST /api/groups/join` (enforces `memberLimit`, site admins bypass), `GET /api/groups/:id?day=`, `POST /api/groups/:id/leave`, `POST /api/groups/:id/nudge`, `POST /api/groups/:id/kick` (`{ userId }`; owner/site admin can remove anyone, group admins any non-owner member), `POST /api/groups/:id/role` (`{ userId, role: "admin" \| "member" }`, owner or site admin), `POST /api/groups/:id/transfer` (`{ userId }`, owner or site admin), `DELETE /api/groups/:id` (owner or site admin for any group) |
+| Group chat | `GET /api/groups/:id/messages?before=&limit=` (last 50 by default), `POST /api/groups/:id/messages` (`{ text }`, max 500 chars; plain members limited to 10 msgs/min via `RATE_LIMIT_CHAT`, group owners/admins and site admins unlimited) |
+| Reports | `POST /api/reports` (`{ targetType: "user" \| "group" \| "message", targetId, reason }`, dedupes open reports), `GET /api/admin/reports?status=open\|resolved`, `POST /api/admin/reports/:id/resolve` (`{ action: "dismiss" \| "delete" }`, site admin only) |
 | Leaderboard | `GET /api/leaderboard?day=&category=&limit=&offset=` (paginated: `{ rows, me, total, limit, offset, hasMore }`; `limit` 1–100, default 50) |
 | Avatars | `GET /api/avatars` (catalogue + owned/equipped + coins), `POST /api/avatars/unlock` (`{ id }` → `402 NOT_ENOUGH_COINS` with `need`/`coins`), `POST /api/avatars/equip` (`{ id }`, empty string to remove) |
 | Rewarded ads | `POST /api/ads/start` (`{ reason: "stop_timer" \| "avatar" }` → `{ adSessionId, provider, watchMs, now, … }`), `POST /api/ads/claim` (`{ adSessionId }`) |
@@ -223,10 +225,10 @@ Study days are `YYYY-MM-DD` keys in the user's local time minus 5 hours; the cli
 
 ### RBAC model
 
-- **Site roles** (`users.role`): `user` | `admin`. The first registered account becomes admin; `ADMIN_USERNAMES` can promote more. Admins can read `GET /api/admin/metrics`, delete any user (`DELETE /api/users/:id`), delete any group (`DELETE /api/groups/:id`), and manage the blocked-username list (`GET/PUT /api/admin/blocklist`, `DELETE /api/admin/blocklist/:name`).
+- **Site roles** (`users.role`): `user` | `admin`. The first registered account becomes admin; `ADMIN_USERNAMES` can promote more. Admins have full access everywhere: read `GET /api/admin/metrics`, delete any user (`DELETE /api/users/:id`), delete any group (`DELETE /api/groups/:id`), remove any group member, manage roles/ownership in any group, chat without limits, review/resolve reports (`/api/admin/reports`), and manage the blocked-username list (`GET/PUT /api/admin/blocklist`, `DELETE /api/admin/blocklist/:name`).
 - **Group roles** (`group_members.role`, derived from `groups.owner_id` too): `owner` | `admin` | `member`.
-  - Owner: promote/demote admins, kick anyone except themselves, transfer ownership (stays as admin), delete the group.
-  - Admin: kick plain members only; cannot kick the owner or other admins, cannot change roles; can delete any group (`DELETE /api/groups/:id`) even if not a member.
+  - Owner: promote/demote admins, remove anyone except themselves, transfer ownership (stays as admin), delete the group.
+  - Admin: remove any non-owner member (including other admins), cannot kick the owner or change roles, no message limit in chat; site admins can delete any group (`DELETE /api/groups/:id`) even if not a member.
   - Member: no management controls.
   - `GET /api/groups/:id` returns `group.myRole`, `group.canManage`, and per member `role`, `canKick` (viewer-centric).
   - If the owner leaves, ownership passes to an admin first, otherwise the longest-standing member; leaving as the last member deletes the group.
@@ -264,7 +266,7 @@ The brief was a classic VPS checklist (Redis, Nginx/Brotli, load balancer, Argon
 
 | # | Item | Status | What was done / honest note |
 | --- | --- | --- | --- |
-| 14 | Hash passwords with Argon2id | ✅ | `@noble/hashes` argon2id (m=19456 KiB, t=2, p=1, 16-byte salt, 32-byte key). Legacy PBKDF2-SHA256 hashes still verify and are re-hashed to Argon2id on the next successful login. Passwords never leave the worker unhashed. |
+| 14 | Hash passwords with Argon2id | ✅ | `@noble/hashes` argon2id (m=2048 KiB, t=1, p=1, 16-byte salt, 32-byte key). *Honest note:* OWASP's 19 MiB / t=2 setting exceeds the Cloudflare Workers free-tier CPU budget (~10 ms) and caused intermittent 503s on login; 2 MiB / t=1 keeps Argon2id within the edge CPU limit. Legacy PBKDF2-SHA256 hashes still verify and are re-hashed on the next successful login. Passwords never leave the worker unhashed. |
 | 15 | Keep API keys on the server | ✅ | Google client secret, ad-network config, admin list and rate-limit tuning live only in server env/secrets. `/api/config` exposes only what the browser needs (`googleEnabled` bool, ad public IDs/provider, catalogue). No secrets in `public/` or the repo. |
 | 16 | Implement RBAC | ✅ | Site roles (`user`/`admin`) gate `/api/admin/metrics`, `DELETE /api/users/:id`, `GET/PUT/DELETE /api/admin/blocklist`; group roles (`owner`/`admin`/`member`) gate kick/role/transfer/delete with server-side checks (403 `FORBIDDEN`) and matching UI controls. First account becomes admin; `ADMIN_USERNAMES` promotes more. Admins can delete any group (`DELETE /api/groups/:id`) even if not a member. |
 | 17 | Prevent SQL injection | ✅ | Every query uses D1 bound parameters; LIKE patterns are escaped (`ESCAPE '\'`) before binding; numeric ids go through `toInt`; dynamic SQL only interpolates fixed column fragments and generated `?` placeholders. Covered by an injection-style input test. |

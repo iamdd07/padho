@@ -4329,6 +4329,119 @@ html {
   flex-wrap: wrap;
 }
 
+/* --- Group chat & reports ------------------------------------------------- */
+
+.chat-card {
+  margin-top: 16px;
+}
+
+.chat-head-side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding: 12px 4px;
+}
+
+.chat-empty {
+  text-align: center;
+  padding: 20px 0;
+}
+
+.chat-msg {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  max-width: 85%;
+  align-self: flex-start;
+}
+
+.chat-msg.mine {
+  background: var(--accent-soft);
+  border-color: rgba(59, 130, 246, 0.3);
+  align-self: flex-end;
+}
+
+.chat-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.chat-msg-head strong {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.chat-msg p {
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+}
+
+.chat-report {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.chat-report:hover {
+  color: var(--danger);
+}
+
+.chat-form {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.chat-form .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.report-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 50vh;
+  overflow-y: auto;
+  margin: 12px 0;
+}
+
+.report-item {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.report-item p {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+}
+
+.report-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* --- Responsive polish for new UI ----------------------------------------- */
 
 @media (max-width: 960px) {
