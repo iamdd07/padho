@@ -4442,6 +4442,18 @@ html {
   flex-wrap: wrap;
 }
 
+.account-privacy {
+  text-align: center;
+  margin-top: 10px;
+}
+
+.account-privacy a,
+.auth-foot a {
+  color: var(--accent-600);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* --- Traffic analytics modal ---------------------------------------------- */
 
 .mini-btn.active {

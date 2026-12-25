@@ -691,7 +691,7 @@ function renderWelcome() {
           <li><span class="feat-ic">👥</span><div><strong>Live groups &amp; ranking</strong><small>See who's studying now, nudge friends, climb the daily board.</small></div></li>
         </ul>
       </div>
-      <p class="auth-foot">Your study day resets at ${state.config.dayResetHour ?? 5}:00 AM — late-night sessions still count for the day you started.</p>
+      <p class="auth-foot">Your study day resets at ${state.config.dayResetHour ?? 5}:00 AM — late-night sessions still count for the day you started. · <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></p>
     </section>
     <section class="auth-panel">
       <div class="auth-card">
@@ -2963,7 +2963,8 @@ function openAccountModal() {
         <button type="button" class="btn btn-ghost" data-action="logout">Sign out</button>
         <button type="submit" class="btn btn-primary">Save changes</button>
       </div>
-    </form>`);
+    </form>
+    <p class="muted small account-privacy"><a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a></p>`);
 }
 
 async function submitAccountForm(form) {
