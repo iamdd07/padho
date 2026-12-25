@@ -5,10 +5,9 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-12-25",
   // Public ad-network identifiers (not secrets): Adcash AutoTag zone for the rewarded-ad flow.
-  "vars": {
-    "AD_PROVIDER": "adcash",
-    "AD_AC_ZONE": "rfyikllpr8"
-  },
+  // Ad-provider config (AD_PROVIDER / AD_UNIT_CODE / AD_AC_ZONE) is set via the Cloudflare
+  // Dashboard → Workers & Pages → padhoapp → Settings → Variables (production & preview).
+  // vars: {},
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",

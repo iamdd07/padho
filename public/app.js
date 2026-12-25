@@ -1013,6 +1013,7 @@ function loadScriptOnce(src) {
 // Structured custom ad unit from the API: { kind: "atoptions" | "atasync" | "script", scriptUrl, ... }.
 // Falls back to a plain scriptUrl for older cached responses.
 function adCustomUnit(ad) {
+  if (ad && ad.unit) return ad.unit;
   if (ad && ad.custom && ad.custom.scriptUrl) return ad.custom;
   if (ad && ad.scriptUrl) return { kind: "script", scriptUrl: ad.scriptUrl, container: "" };
   return null;

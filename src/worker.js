@@ -54,6 +54,21 @@ const CATEGORIES = [
 ];
 const CATEGORY_IDS = new Set(CATEGORIES.map((c) => c.id));
 
+// Usernames blocked from signup (inappropriate / 18+ words). Additional entries can be
+// managed via the admin blocklist API (table `blocked_usernames`, see migrations/0004).
+const DEFAULT_BLOCKED_USERNAMES = ["adult", "porn", "xxx", "nsfw", "erotic", "onlyfans", "hentai"];
+
+async function isBlockedUsername(env, username) {
+  const name = username.toLowerCase();
+  try {
+    const row = await env.DB.prepare("SELECT 1 AS hit FROM blocked_usernames WHERE name = ?").bind(name).first();
+    if (row) return true;
+  } catch {
+    /* table not created yet (migration pending) */
+  }
+  return DEFAULT_BLOCKED_USERNAMES.includes(name);
+}
+
 const SUBJECT_COLORS = [
   "#3B82F6",
   "#6366F1",
@@ -778,18 +793,25 @@ function adConfig(env) {
   const raw = String(env.AD_PROVIDER || "").trim().toLowerCase();
   const scriptUrl = String(env.AD_SCRIPT_URL || "").trim();
   // AD_UNIT_CODE accepts the full snippet copied from the ad network (e.g. Adsterra).
+  // This takes priority over AD_PROVIDER - if a valid unit snippet is configured,
+  // it switches the provider to "custom" automatically.
   const unit = parseAdUnitCode(env.AD_UNIT_CODE || env.AD_CUSTOM_UNIT || "");
+  const unitValid = unit !== null;
   // Adcash AutoTag zone id (the `rfyikllpr8` part of aclib.runAutoTag({ zoneId })).
   const acZoneRaw = String(env.AD_AC_ZONE || env.AD_ZONE_ID || "").trim();
   const acZone = ADCASH_ZONE_RE.test(acZoneRaw) ? acZoneRaw : "";
-  // With no explicit AD_PROVIDER, configuring a real ad unit switches to that network automatically.
-  const provider = ["sim", "adsense", "custom", "adcash"].includes(raw)
-    ? raw
-    : unit || scriptUrl
-      ? "custom"
-      : acZone
-        ? "adcash"
-        : "sim";
+  // AD_UNIT_CODE takes highest priority - if a valid ad unit snippet is configured,
+  // it switches the provider to "custom" automatically.
+  // Otherwise, fall back to the normal AD_PROVIDER priority.
+  const provider = unitValid
+    ? "custom"
+    : ["sim", "adsense", "custom", "adcash"].includes(raw)
+      ? raw
+      : unit || scriptUrl
+        ? "custom"
+        : acZone
+          ? "adcash"
+          : "sim";
   const clampSec = (v, fallback) => {
     const n = toInt(v);
     return Math.min(60, Math.max(3, n === null ? fallback : n));
@@ -876,6 +898,7 @@ async function signup({ env, request }) {
   const category = CATEGORY_IDS.has(body.category) ? body.category : "general";
 
   if (!USERNAME_RE.test(username)) return bad("Username must be 3–20 characters: letters, numbers or underscores.");
+  if (await isBlockedUsername(env, username)) return bad("That username is blocked.", 409);
   if (displayName.length < 1 || displayName.length > 30) return bad("Display name must be 1–30 characters.");
   if (password.length < 6 || password.length > 100) return bad("Password must be at least 6 characters.");
 
@@ -2100,9 +2123,58 @@ async function transferGroupOwnership({ env, user, params, request }) {
   return json({ ok: true, ownerId: newOwnerId, now: Date.now() });
 }
 
-// RBAC: delete the whole group (owner only).
+// ---------------------------------------------------------------------------
+// Admin-only: delete any user; manage the blocked-username list
+// ---------------------------------------------------------------------------
+
+async function deleteUser({ env, user, params }) {
+  const targetId = toInt(params[0]);
+  if (targetId === null) return bad("Invalid user id.");
+  if (targetId === user.id) return bad("You can't delete your own account.", 400);
+  const row = await env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(targetId).first();
+  if (!row) return bad("User not found.", 404);
+  // groups.owner_id has no ON DELETE action, so remove groups this user owns first.
+  const owned = await env.DB.prepare("SELECT id FROM groups WHERE owner_id = ?").bind(targetId).all();
+  for (const g of owned.results) await deleteGroupRows(env, g.id);
+  // Other user_id references (sessions, subjects, study_sessions, todos, trackers,
+  // tracker_logs, user_avatars, ad_sessions, group_members, nudges) cascade on delete.
+  await env.DB.prepare("DELETE FROM users WHERE id = ?").bind(targetId).run();
+  return json({ ok: true, deleted: true, now: Date.now() });
+}
+
+async function listBlockedUsernames({ env }) {
+  const rows = await env.DB.prepare("SELECT name FROM blocked_usernames ORDER BY name").all();
+  return json({ names: rows.results.map((r) => r.name) });
+}
+
+async function setBlockedUsernames({ env, request }) {
+  const body = await readJson(request);
+  if (!body || !Array.isArray(body.names)) return bad("Expected { names: [...] }.");
+  const names = [...new Set(body.names.map((n) => String(n).trim().toLowerCase()).filter(Boolean))];
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM blocked_usernames"),
+    ...names.map((n) => env.DB.prepare("INSERT OR IGNORE INTO blocked_usernames (name) VALUES (?)").bind(n)),
+  ]);
+  return json({ ok: true, names, now: Date.now() });
+}
+
+async function removeBlockedUsername({ env, params }) {
+  const name = String(params[0] || "").trim().toLowerCase();
+  if (!name) return bad("Invalid username.");
+  await env.DB.prepare("DELETE FROM blocked_usernames WHERE name = ?").bind(name).run();
+  return json({ ok: true, removed: name, now: Date.now() });
+}
+
 async function deleteGroup({ env, user, params }) {
   const groupId = toInt(params[0]);
+  if (groupId === null) return bad("Invalid group id.");
+  // Admins can delete any group, even ones they don't belong to.
+  if (user.role === "admin") {
+    const g = await env.DB.prepare("SELECT id FROM groups WHERE id = ?").bind(groupId).first();
+    if (!g) return bad("Group not found.", 404);
+    await deleteGroupRows(env, groupId);
+    return json({ ok: true, deleted: true, now: Date.now() });
+  }
   const { group, role } = await groupRoleOf(env, groupId, user.id);
   if (!group || !role) return bad("Group not found or you're not a member.", 404);
   if (role !== "owner") return forbidden("Only the group owner can delete the group.");
@@ -2562,6 +2634,12 @@ const ROUTES = [
   { method: "POST", pattern: /^\/api\/ads\/claim$/, handler: claimAd },
 
   { method: "GET", pattern: /^\/api\/admin\/metrics$/, handler: adminMetrics, admin: true },
+
+  // Admin-only: delete any user, manage the blocked-username list.
+  { method: "DELETE", pattern: /^\/api\/users\/(\d+)$/, handler: deleteUser, admin: true },
+  { method: "GET", pattern: /^\/api\/admin\/blocklist$/, handler: listBlockedUsernames, admin: true },
+  { method: "PUT", pattern: /^\/api\/admin\/blocklist$/, handler: setBlockedUsernames, admin: true },
+  { method: "DELETE", pattern: /^\/api\/admin\/blocklist\/(\w+)$/, handler: removeBlockedUsername, admin: true },
 ];
 
 // Runs the matched route with auth, RBAC, rate limiting and idempotency applied.

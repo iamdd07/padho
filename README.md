@@ -198,18 +198,18 @@ All endpoints are under `/api`. `POST`/`PATCH` require `Content-Type: applicatio
 | Area | Endpoints |
 | --- | --- |
 | Health & config | `GET /api/health` (`{ ok, db, service, now }`, `Cache-Control: no-store`), `GET /api/config` (categories, colours, `googleEnabled`, `ads` incl. the structured `unit` for custom networks, `avatars`, `rarities`; cached in-isolate + Cache API + `Cache-Control: public, max-age=30, s-maxage=300`, cache keyed by an env fingerprint so ad config changes are reflected on redeploy) |
-| Auth | `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/google`, `GET /api/auth/google/callback` |
+| Auth | `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/google`, `GET /api/auth/google/callback` (signup rejects blocked usernames: `adult`, `porn`, `xxx`, `nsfw`, `erotic`, `onlyfans`, `hentai` by default, extendable via the admin blocklist) |
 | Account | `GET /api/me` (`{ user, active, now }` — `user.role` is `user` or `admin`), `PATCH /api/me` |
 | Subjects | `GET/POST /api/subjects`, `PATCH/DELETE /api/subjects/:id` (optional `goalSeconds`, `goalPeriod: "day" \| "week"`) |
 | Timer | `GET /api/active`, `POST /api/timer/start`, `POST /api/timer/heartbeat`, `POST /api/timer/stop` (always `402 AD_REQUIRED`) |
 | Sessions & stats | `GET /api/sessions?day=&limit=&offset=&order=desc` (paginated: `{ sessions, total, limit, offset, hasMore }`; default order oldest-first, `order=desc` newest-first), `POST /api/sessions`, `GET /api/stats?from=&to=` |
 | To-dos | `GET/POST /api/todos?day=`, `PATCH/DELETE /api/todos/:id`, `POST /api/todos/carry` |
 | Trackers | `GET/POST /api/trackers?day=`, `PATCH/DELETE /api/trackers/:id`, `POST /api/trackers/:id/increment` (`{ day?, delta? }`) |
-| Groups | `GET/POST /api/groups`, `POST /api/groups/join`, `GET /api/groups/:id?day=`, `POST /api/groups/:id/leave`, `POST /api/groups/:id/nudge`, `POST /api/groups/:id/kick` (`{ userId }`), `POST /api/groups/:id/role` (`{ userId, role: "admin" \| "member" }`, owner only), `POST /api/groups/:id/transfer` (`{ userId }`, owner only), `DELETE /api/groups/:id` (owner only) |
+| Groups | `GET/POST /api/groups`, `POST /api/groups/join`, `GET /api/groups/:id?day=`, `POST /api/groups/:id/leave`, `POST /api/groups/:id/nudge`, `POST /api/groups/:id/kick` (`{ userId }`), `POST /api/groups/:id/role` (`{ userId, role: "admin" \| "member" }`, owner only), `POST /api/groups/:id/transfer` (`{ userId }`, owner only), `DELETE /api/groups/:id` (owner only; site admins can delete any group) |
 | Leaderboard | `GET /api/leaderboard?day=&category=&limit=&offset=` (paginated: `{ rows, me, total, limit, offset, hasMore }`; `limit` 1–100, default 50) |
 | Avatars | `GET /api/avatars` (catalogue + owned/equipped + coins), `POST /api/avatars/unlock` (`{ id }` → `402 NOT_ENOUGH_COINS` with `need`/`coins`), `POST /api/avatars/equip` (`{ id }`, empty string to remove) |
 | Rewarded ads | `POST /api/ads/start` (`{ reason: "stop_timer" \| "avatar" }` → `{ adSessionId, provider, watchMs, now, … }`), `POST /api/ads/claim` (`{ adSessionId }`) |
-| Admin | `GET /api/admin/metrics?minutes=60` (site admin only): request count, error rate, overall + per-route p50/p95/p99 latency, per-minute series |
+| Admin | `GET /api/admin/metrics?minutes=60` (site admin only): request count, error rate, overall + per-route p50/p95/p99 latency, per-minute series; `DELETE /api/users/:id` (delete any user; the admin's own account cannot be deleted), `GET /api/admin/blocklist`, `PUT /api/admin/blocklist` (`{ names: [...] }` replaces the list), `DELETE /api/admin/blocklist/:name` (site admin only) |
 
 ### Cross-cutting API behaviour
 
@@ -223,10 +223,10 @@ Study days are `YYYY-MM-DD` keys in the user's local time minus 5 hours; the cli
 
 ### RBAC model
 
-- **Site roles** (`users.role`): `user` | `admin`. The first registered account becomes admin; `ADMIN_USERNAMES` can promote more. Admins can read `GET /api/admin/metrics`; nothing else is role-gated.
+- **Site roles** (`users.role`): `user` | `admin`. The first registered account becomes admin; `ADMIN_USERNAMES` can promote more. Admins can read `GET /api/admin/metrics`, delete any user (`DELETE /api/users/:id`), delete any group (`DELETE /api/groups/:id`), and manage the blocked-username list (`GET/PUT /api/admin/blocklist`, `DELETE /api/admin/blocklist/:name`).
 - **Group roles** (`group_members.role`, derived from `groups.owner_id` too): `owner` | `admin` | `member`.
   - Owner: promote/demote admins, kick anyone except themselves, transfer ownership (stays as admin), delete the group.
-  - Admin: kick plain members only; cannot kick the owner or other admins, cannot change roles or delete the group.
+  - Admin: kick plain members only; cannot kick the owner or other admins, cannot change roles; can delete any group (`DELETE /api/groups/:id`) even if not a member.
   - Member: no management controls.
   - `GET /api/groups/:id` returns `group.myRole`, `group.canManage`, and per member `role`, `canKick` (viewer-centric).
   - If the owner leaves, ownership passes to an admin first, otherwise the longest-standing member; leaving as the last member deletes the group.
@@ -266,7 +266,7 @@ The brief was a classic VPS checklist (Redis, Nginx/Brotli, load balancer, Argon
 | --- | --- | --- | --- |
 | 14 | Hash passwords with Argon2id | ✅ | `@noble/hashes` argon2id (m=19456 KiB, t=2, p=1, 16-byte salt, 32-byte key). Legacy PBKDF2-SHA256 hashes still verify and are re-hashed to Argon2id on the next successful login. Passwords never leave the worker unhashed. |
 | 15 | Keep API keys on the server | ✅ | Google client secret, ad-network config, admin list and rate-limit tuning live only in server env/secrets. `/api/config` exposes only what the browser needs (`googleEnabled` bool, ad public IDs/provider, catalogue). No secrets in `public/` or the repo. |
-| 16 | Implement RBAC | ✅ | Site roles (`user`/`admin`) gate `/api/admin/metrics`; group roles (`owner`/`admin`/`member`) gate kick/role/transfer/delete with server-side checks (403 `FORBIDDEN`) and matching UI controls. First account becomes admin; `ADMIN_USERNAMES` promotes more. |
+| 16 | Implement RBAC | ✅ | Site roles (`user`/`admin`) gate `/api/admin/metrics`, `DELETE /api/users/:id`, `GET/PUT/DELETE /api/admin/blocklist`; group roles (`owner`/`admin`/`member`) gate kick/role/transfer/delete with server-side checks (403 `FORBIDDEN`) and matching UI controls. First account becomes admin; `ADMIN_USERNAMES` promotes more. Admins can delete any group (`DELETE /api/groups/:id`) even if not a member. |
 | 17 | Prevent SQL injection | ✅ | Every query uses D1 bound parameters; LIKE patterns are escaped (`ESCAPE '\'`) before binding; numeric ids go through `toInt`; dynamic SQL only interpolates fixed column fragments and generated `?` placeholders. Covered by an injection-style input test. |
 | 18 | Add rate limiting | ✅ | Durable fixed-window counters in D1 (`rate_limits` table, atomic UPSERT) with `429 RATE_LIMITED`, `Retry-After`, `X-RateLimit-*` headers. Defaults per minute: auth per IP 60, login per username 20, ads per user 40, writes per user 240 (all env-tunable). JSON body capped at 64 KB. *Honest note:* each checked request costs a D1 write; fine at current scale — move to Durable Objects or KV at growth. |
 | 19 | Configure secure cookies | ✅ | Session cookie is `HttpOnly; SameSite=Lax; Path=/; Priority=High` and on HTTPS uses the browser-enforced `__Host-` prefix + `Secure` (`__Host-padho_session`). OAuth state cookie is scoped to `/api/auth/google` and short-lived. Logout clears the cookie and deletes the server session. |
