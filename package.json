@@ -1,0 +1,24 @@
+{
+  "name": "padho",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Padho — study timer, planner & live study groups (YPT-style) on Cloudflare Workers + D1",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "deploy:pages": "node scripts/deploy-pages.mjs",
+    "backup": "node scripts/backup.mjs",
+    "db:local": "wrangler d1 migrations apply padho-db --local",
+    "db:remote": "wrangler d1 migrations apply padho-db --remote",
+    "test": "node tests/integration.mjs",
+    "test:integration": "node tests/integration.mjs",
+    "check": "node --check public/app.js && node --check src/worker.js && node --check tests/integration.mjs",
+    "tail": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.1"
+  }
+}

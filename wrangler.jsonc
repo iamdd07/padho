@@ -1,0 +1,40 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "padho",
+  "account_id": "620c7750bc6b3b578d5bbc332c243a6f",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-25",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "padho-db",
+      "database_id": "58be206e-7425-4b13-832e-a983d7e397ae",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Workers Observability: our JSON log lines (one per request) + traces land in the
+  // Cloudflare dashboard (Workers & Pages → padho → Logs / Traces). Invocation logs are
+  // turned off because the worker emits its own structured `http_request` line, which
+  // avoids paying twice for the same request.
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": false,
+      "persist": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "persist": true
+    }
+  }
+}
