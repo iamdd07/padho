@@ -1,0 +1,893 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1080, initial-scale=1" />
+<title>Padho — Motion Ad</title>
+<style>
+  html, body { margin: 0; background: #050a1c; }
+  canvas { display: block; width: 1080px; height: 1080px; }
+  #ui {
+    position: fixed; top: 12px; left: 12px; z-index: 10; display: flex; align-items: center; gap: 10px;
+    font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; color: #dbe8ff;
+    background: rgba(5, 10, 28, 0.82); border: 1px solid rgba(96, 165, 250, 0.35);
+    border-radius: 10px; padding: 8px 12px;
+  }
+  #ui button {
+    font: inherit; font-weight: 700; color: #fff; background: linear-gradient(135deg, #3b82f6, #4f46e5);
+    border: 0; border-radius: 8px; padding: 7px 12px; cursor: pointer;
+  }
+  #ui button:disabled { opacity: 0.55; cursor: default; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1080" height="1080"></canvas>
+<div id="ui">
+  <button id="rec" type="button">● Record 12s ad</button>
+  <span id="st">ready · 1080×1080 · 30fps</span>
+</div>
+<script>
+const cv = document.getElementById("c");
+let ctx = cv.getContext("2d");
+const W = 1080, H = 1080;
+const DURATION = 12.0;
+const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+const MONO = 'ui-monospace, "Cascadia Mono", Consolas, monospace';
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const easeOut = (t) => { t = clamp(t, 0, 1); return 1 - Math.pow(1 - t, 3); };
+const easeIn = (t) => { t = clamp(t, 0, 1); return t * t * t; };
+const easeInOut = (t) => { t = clamp(t, 0, 1); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; };
+const easeOutBack = (t) => { t = clamp(t, 0, 1); const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+const seg = (t, start, dur) => clamp((t - start) / dur, 0, 1);
+
+function pathRound(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function fillRound(x, y, w, h, r, fill) {
+  pathRound(x, y, w, h, r);
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+function strokeRound(x, y, w, h, r, stroke, lw = 1) {
+  pathRound(x, y, w, h, r);
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = lw;
+  ctx.stroke();
+}
+function txt(s, x, y, o = {}) {
+  ctx.save();
+  ctx.font = `${o.weight || 600} ${o.size || 16}px ${o.mono ? MONO : FONT}`;
+  ctx.fillStyle = o.color || "#eef4ff";
+  ctx.textAlign = o.align || "left";
+  ctx.textBaseline = o.baseline || "alphabetic";
+  if (o.ls !== undefined && "letterSpacing" in ctx) ctx.letterSpacing = `${o.ls}px`;
+  if (o.alpha !== undefined) ctx.globalAlpha *= o.alpha;
+  if (o.shadow) { ctx.shadowColor = o.shadow; ctx.shadowBlur = o.blur || 20; }
+  ctx.fillText(s, x, y);
+  const w = ctx.measureText(s).width;
+  ctx.restore();
+  return w;
+}
+function measure(s, size, weight = 600, mono = false, ls = 0) {
+  ctx.save();
+  ctx.font = `${weight} ${size}px ${mono ? MONO : FONT}`;
+  if (ls && "letterSpacing" in ctx) ctx.letterSpacing = `${ls}px`;
+  const w = ctx.measureText(s).width;
+  ctx.restore();
+  return w;
+}
+function drawWordmark(x, baseline, size, align, alpha, ls) {
+  const weight = 850;
+  const f = `${weight} ${size}px ${FONT}`;
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.font = f;
+  if (ls !== undefined && "letterSpacing" in ctx) ctx.letterSpacing = `${ls}px`;
+  const w1 = ctx.measureText("Padho").width;
+  const w2 = ctx.measureText(".").width;
+  const sx = align === "center" ? x - (w1 + w2) / 2 : x;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  const g = ctx.createLinearGradient(0, baseline - size * 0.86, 0, baseline + size * 0.1);
+  g.addColorStop(0, "#ffffff");
+  g.addColorStop(0.55, "#bcd6ff");
+  g.addColorStop(1, "#6ea8ff");
+  ctx.fillStyle = g;
+  ctx.fillText("Padho", sx, baseline);
+  ctx.fillStyle = "#60a5fa";
+  ctx.fillText(".", sx + w1, baseline);
+  ctx.restore();
+  return w1 + w2;
+}
+function fmtTime(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+  return [h, m, ss].map((n) => String(n).padStart(2, "0")).join(":");
+}
+
+/* Cached blurred shadow sprites — canvas shadowBlur is expensive per frame. */
+const SHADOW_PAD = 80;
+const shadowCache = new Map();
+function getShadowSprite(w, h, r, blur, dy, alpha) {
+  const key = `${w}|${h}|${r}|${blur}|${dy}|${alpha}`;
+  const cached = shadowCache.get(key);
+  if (cached) return cached;
+  const S = 0.5;
+  const tw = w + SHADOW_PAD * 2, th = h + SHADOW_PAD * 2;
+  const c = document.createElement("canvas");
+  c.width = Math.ceil(tw * S);
+  c.height = Math.ceil(th * S);
+  const x = c.getContext("2d");
+  x.scale(S, S);
+  x.filter = `blur(${blur}px)`;
+  x.fillStyle = `rgba(1,4,18,${alpha})`;
+  x.beginPath();
+  x.roundRect(SHADOW_PAD, SHADOW_PAD + dy, w, h, r);
+  x.fill();
+  shadowCache.set(key, c);
+  return c;
+}
+function drawShadowSprite(w, h, r, blur, dy, alpha, x = 0, y = 0) {
+  const sprite = getShadowSprite(w, h, r, blur, dy, alpha);
+  ctx.drawImage(sprite, x - SHADOW_PAD, y - SHADOW_PAD, w + SHADOW_PAD * 2, h + SHADOW_PAD * 2);
+}
+
+/* Offscreen card layers: vector/emoji drawing is slow under a floating rotated
+   transform, so each card is pre-rendered locally and blitted as one image. */
+const LAYER_SCALE = 2;
+function makeLayer(w, h) {
+  const c = document.createElement("canvas");
+  c.width = Math.ceil((w + SHADOW_PAD * 2) * LAYER_SCALE);
+  c.height = Math.ceil((h + SHADOW_PAD * 2) * LAYER_SCALE);
+  return { canvas: c, x: c.getContext("2d"), w, h };
+}
+function renderLayer(layer, drawFn) {
+  const prev = ctx;
+  ctx = layer.x;
+  try {
+    ctx.save();
+    ctx.setTransform(LAYER_SCALE, 0, 0, LAYER_SCALE, SHADOW_PAD * LAYER_SCALE, SHADOW_PAD * LAYER_SCALE);
+    ctx.clearRect(-SHADOW_PAD, -SHADOW_PAD, layer.w + SHADOW_PAD * 2, layer.h + SHADOW_PAD * 2);
+    drawFn();
+    ctx.restore();
+  } finally {
+    ctx = prev;
+  }
+}
+function blitLayer(layer) {
+  ctx.drawImage(layer.canvas, -SHADOW_PAD, -SHADOW_PAD, layer.w + SHADOW_PAD * 2, layer.h + SHADOW_PAD * 2);
+}
+
+/* ------------------------------- Background ------------------------------ */
+const PARTICLES = Array.from({ length: 38 }, (_, i) => ({
+  x: (i * 211 + 37) % 1120,
+  y: (i * 337 + 91) % 1120,
+  sp: 5 + (i % 4) * 4,
+  r: 1.2 + (i % 3) * 0.8,
+  ph: i * 1.7,
+}));
+let BG_STATIC = null;
+function buildBackgroundStatic() {
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const x = c.getContext("2d");
+  const g = x.createLinearGradient(0, 0, 1080, 1080);
+  g.addColorStop(0, "#050a1c");
+  g.addColorStop(0.46, "#081128");
+  g.addColorStop(1, "#050b1f");
+  x.fillStyle = g;
+  x.fillRect(0, 0, W, H);
+
+  // soft ambient glows (baked — large per-frame gradient blits are expensive in software)
+  x.drawImage(getGlowSprite("rgba(37,99,235,0.42)"), 920 - 540, -80 - 540, 1080, 1080);
+  x.drawImage(getGlowSprite("rgba(99,102,241,0.30)"), -50 - 480, 520 - 480, 960, 960);
+  x.drawImage(getGlowSprite("rgba(14,165,233,0.17)"), 520 - 500, 1140 - 500, 1000, 1000);
+
+  // subtle grid
+  x.fillStyle = "rgba(96,165,250,0.05)";
+  for (let gx = 0; gx <= W; gx += 54) x.fillRect(gx, 0, 1, H);
+  for (let gy = 0; gy <= H; gy += 54) x.fillRect(0, gy, W, 1);
+
+  // darken edges slightly so the grid fades toward corners
+  const edge = x.createRadialGradient(540, 480, 220, 540, 480, 820);
+  edge.addColorStop(0, "rgba(5,10,28,0)");
+  edge.addColorStop(1, "rgba(5,10,28,0.62)");
+  x.fillStyle = edge;
+  x.fillRect(0, 0, W, H);
+  return c;
+}
+const glowCache = new Map();
+function getGlowSprite(color) {
+  if (glowCache.has(color)) return glowCache.get(color);
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const x = c.getContext("2d");
+  const g = x.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, color);
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  x.fillStyle = g;
+  x.fillRect(0, 0, size, size);
+  glowCache.set(color, c);
+  return c;
+}
+function drawGlow(cx, cy, r, color) {
+  const sprite = getGlowSprite(color);
+  ctx.drawImage(sprite, cx - r, cy - r, r * 2, r * 2);
+}
+function drawBackground(t) {
+  if (!BG_STATIC) BG_STATIC = buildBackgroundStatic();
+  ctx.drawImage(BG_STATIC, 0, 0);
+
+  // one small animated accent glow + breathing cyan floor glow (cheap to blit)
+  drawGlow(520 + Math.sin(t * 0.2) * 60, 1120, 330, "rgba(14,165,233,0.22)");
+  ctx.save();
+  ctx.globalAlpha = 0.55 + 0.45 * Math.sin(t * 0.8);
+  drawGlow(360 + Math.cos(t * 0.27) * 40, 700 + Math.sin(t * 0.33) * 30, 260, "rgba(59,130,246,0.16)");
+  ctx.restore();
+
+  // drifting particles
+  for (const p of PARTICLES) {
+    const yy = ((p.y - t * p.sp) % 1160 + 1160) % 1160 - 40;
+    const xx = p.x + Math.sin(t * 0.5 + p.ph) * 14;
+    const a = 0.14 + 0.26 * (0.5 + 0.5 * Math.sin(t * 1.3 + p.ph));
+    ctx.beginPath();
+    ctx.arc(xx, yy, p.r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(147,197,253,${a.toFixed(3)})`;
+    ctx.fill();
+  }
+}
+
+/* --------------------------------- Intro ---------------------------------- */
+function drawIntro(t) {
+  const pin = easeOut(seg(t, 0, 0.45));
+  const pout = 1 - easeIn(seg(t, 1.86, 0.34));
+  const a = pin * pout;
+  if (a <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= a;
+  ctx.translate(0, -(1 - pout) * 26);
+
+  // pill
+  const pill = "FREE STUDY TRACKER";
+  const pw = measure(pill, 15, 750, false, 2.4) + 36;
+  const py = 318 + (1 - pin) * 20;
+  fillRound(540 - pw / 2, py, pw, 42, 21, "rgba(59,130,246,0.14)");
+  strokeRound(540 - pw / 2, py, pw, 42, 21, "rgba(96,165,250,0.34)");
+  txt(pill, 540, py + 22, { size: 15, weight: 750, color: "#bcd3ff", align: "center", baseline: "middle", ls: 2.4 });
+
+  // logo mark
+  const ms = easeOutBack(seg(t, 0.08, 0.55));
+  ctx.save();
+  ctx.translate(540, 428);
+  ctx.save();
+  ctx.scale(ms, ms);
+  const rg = ctx.createRadialGradient(0, 0, 10, 0, 0, 190);
+  rg.addColorStop(0, "rgba(59,130,246,0.38)");
+  rg.addColorStop(1, "rgba(59,130,246,0)");
+  ctx.fillStyle = rg;
+  ctx.beginPath();
+  ctx.arc(0, 0, 190, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowColor = "rgba(37,99,235,0.55)";
+  ctx.shadowBlur = 40;
+  ctx.shadowOffsetY = 16;
+  const mg = ctx.createLinearGradient(-48, -48, 48, 48);
+  mg.addColorStop(0, "#3b82f6");
+  mg.addColorStop(0.65, "#6366f1");
+  mg.addColorStop(1, "#22d3ee");
+  fillRound(-50, -50, 100, 100, 27, mg);
+  ctx.restore();
+  ctx.font = "50px " + FONT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#fff";
+  ctx.fillText("📚", 0, 3);
+  ctx.restore();
+
+  // title
+  const ts = easeOutBack(seg(t, 0.22, 0.6));
+  ctx.save();
+  ctx.translate(540, 634);
+  ctx.scale(0.86 + 0.14 * ts, 0.86 + 0.14 * ts);
+  drawWordmark(0, 0, 156, "center", 1, -6);
+  ctx.restore();
+
+  // taglines
+  const t1 = easeOut(seg(t, 0.5, 0.5));
+  const t2 = easeOut(seg(t, 0.68, 0.5));
+  if (t1 > 0) {
+    ctx.save();
+    ctx.globalAlpha *= t1;
+    ctx.translate(0, (1 - t1) * 16);
+    txt("Study smart. Track every minute.", 540, 708, { size: 32, weight: 650, color: "#dbe8ff", align: "center" });
+    ctx.restore();
+  }
+  if (t2 > 0) {
+    ctx.save();
+    ctx.globalAlpha *= t2;
+    ctx.translate(0, (1 - t2) * 16);
+    txt("Top the board.", 540, 754, { size: 32, weight: 650, color: "#8ab6ff", align: "center" });
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+/* ------------------------------ Main poster ------------------------------- */
+function drawBrand(t, p) {
+  ctx.save();
+  ctx.globalAlpha *= p;
+  ctx.translate(0, (1 - p) * -10);
+  const mx = 58, my = 56;
+  ctx.save();
+  ctx.shadowColor = "rgba(37,99,235,0.45)";
+  ctx.shadowBlur = 24;
+  ctx.shadowOffsetY = 10;
+  const g = ctx.createLinearGradient(mx, my, mx + 54, my + 54);
+  g.addColorStop(0, "#3b82f6");
+  g.addColorStop(0.65, "#6366f1");
+  g.addColorStop(1, "#22d3ee");
+  fillRound(mx, my, 54, 54, 16, g);
+  ctx.restore();
+  ctx.font = "27px " + FONT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#fff";
+  ctx.fillText("📚", mx + 27, my + 28);
+  drawWordmark(126, 92, 30, "left", 1, -0.8);
+
+  // topline pill
+  const label = "FREE FOR STUDENTS";
+  const tw = measure(label, 15, 700, false, 1.8);
+  const pw = tw + 34 + 8 + 8 + 16;
+  const px = 1022 - pw, py = 60;
+  fillRound(px, py, pw, 44, 22, "rgba(59,130,246,0.14)");
+  strokeRound(px, py, pw, 44, 22, "rgba(96,165,250,0.34)");
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(px + 20, py + 22, 4, 0, Math.PI * 2);
+  ctx.fillStyle = "#34d399";
+  ctx.shadowColor = "#34d399";
+  ctx.shadowBlur = 10;
+  ctx.fill();
+  ctx.restore();
+  txt(label, px + 32, py + 22.5, { size: 15, weight: 700, color: "#bcd3ff", baseline: "middle", ls: 1.8 });
+  ctx.restore();
+}
+
+function drawHero(t) {
+  const p0 = easeOut(seg(t, 2.5, 0.5));
+  if (p0 > 0) {
+    ctx.save();
+    ctx.globalAlpha *= p0;
+    ctx.translate(0, (1 - p0) * 14);
+    txt("STUDY TIMER · PLANNER · GROUPS", 58, 180, { size: 16, weight: 800, color: "#60a5fa", ls: 2.4 });
+    ctx.restore();
+  }
+  const p1 = easeOut(seg(t, 2.58, 0.6));
+  if (p1 > 0) {
+    ctx.save();
+    ctx.globalAlpha *= p1;
+    ctx.translate(0, (1 - p1) * 26);
+    drawWordmark(52, 316, 132, "left", 1, -5);
+    ctx.restore();
+  }
+  const p2 = easeOut(seg(t, 2.86, 0.5));
+  if (p2 > 0) {
+    ctx.save();
+    ctx.globalAlpha *= p2;
+    ctx.translate(0, (1 - p2) * 16);
+    txt("Study smart. Track every minute.", 58, 394, { size: 33, weight: 650, color: "#dbe8ff" });
+    ctx.restore();
+  }
+  const p3 = easeOut(seg(t, 2.98, 0.5));
+  if (p3 > 0) {
+    ctx.save();
+    ctx.globalAlpha *= p3;
+    ctx.translate(0, (1 - p3) * 16);
+    txt("Top the board.", 58, 438, { size: 33, weight: 650, color: "#8ab6ff" });
+    ctx.restore();
+  }
+}
+
+const FEATURES = [
+  { icon: "⏱️", title: "Focus Timer", sub: "Subjects & daily goals" },
+  { icon: "🏆", title: "Daily Ranking", sub: "Compete with students" },
+  { icon: "👥", title: "Study Groups", sub: "Live status, nudges & chat" },
+  { icon: "📊", title: "Stats & Planner", sub: "Streaks, goals & to-dos" },
+];
+function drawFeatures(t) {
+  FEATURES.forEach((f, i) => {
+    const p = easeOut(seg(t, 3.14 + i * 0.12, 0.5));
+    if (p <= 0) return;
+    ctx.save();
+    ctx.globalAlpha *= p;
+    ctx.translate(0, (1 - p) * 18);
+    const x = 58 + (i % 2) * 293;
+    const y = 456 + Math.floor(i / 2) * 74;
+    const g = ctx.createLinearGradient(0, y, 0, y + 62);
+    g.addColorStop(0, "rgba(18,32,72,0.92)");
+    g.addColorStop(1, "rgba(12,23,54,0.92)");
+    fillRound(x, y, 279, 62, 16, g);
+    strokeRound(x, y, 279, 62, 16, "rgba(120,155,255,0.16)");
+    fillRound(x + 15, y + 12, 38, 38, 11, "rgba(59,130,246,0.16)");
+    strokeRound(x + 15, y + 12, 38, 38, 11, "rgba(96,165,250,0.26)");
+    ctx.font = "19px " + FONT;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#eef4ff";
+    ctx.fillText(f.icon, x + 34, y + 32);
+    txt(f.title, x + 65, y + 26, { size: 16.5, weight: 750, baseline: "middle" });
+    txt(f.sub, x + 65, y + 44.5, { size: 12.5, weight: 500, color: "#a7b7de", baseline: "middle" });
+    ctx.restore();
+  });
+}
+
+function drawCTA(t) {
+  const p = easeOut(seg(t, 3.72, 0.55));
+  if (p <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= p;
+  ctx.translate(0, (1 - p) * 22);
+  const label = "Try Padho free";
+  const lw = measure(label, 21, 800);
+  const btnW = Math.max(226, 22 + lw + 12 + 30 + 22);
+  const bx = 58, by = 966, bh = 64;
+  const pulse = 0.5 + 0.5 * Math.sin(t * 2.6);
+  ctx.save();
+  ctx.shadowColor = `rgba(37,99,235,${(0.45 + 0.25 * pulse).toFixed(3)})`;
+  ctx.shadowBlur = 28 + 16 * pulse;
+  ctx.shadowOffsetY = 12;
+  const g = ctx.createLinearGradient(bx, by, bx + btnW, by + bh);
+  g.addColorStop(0, "#3b82f6");
+  g.addColorStop(1, "#4f46e5");
+  fillRound(bx, by, btnW, bh, 16, g);
+  ctx.restore();
+  txt(label, bx + 22, by + 33, { size: 21, weight: 800, baseline: "middle", color: "#ffffff" });
+  fillRound(bx + btnW - 22 - 30, by + 17, 30, 30, 15, "rgba(255,255,255,0.18)");
+  txt("→", bx + btnW - 22 - 15, by + 32.5, { size: 16, weight: 800, align: "center", baseline: "middle" });
+  const nx = bx + btnW + 18;
+  txt("padhoapp.pages.dev", nx, by + 26, { size: 15.5, weight: 750 });
+  txt("No install · Mobile + desktop", nx, by + 48, { size: 14, weight: 500, color: "#a7b7de", mono: true });
+  ctx.restore();
+}
+
+function cardBase(w, h) {
+  drawShadowSprite(w, h, 24, 25, 26, 0.72);
+  const g = ctx.createLinearGradient(0, 0, w, h);
+  g.addColorStop(0, "rgba(22,38,86,0.96)");
+  g.addColorStop(1, "rgba(9,18,44,0.97)");
+  fillRound(0, 0, w, h, 24, g);
+  strokeRound(0.5, 0.5, w - 1, h - 1, 24, "rgba(130,165,255,0.26)");
+}
+
+let timerLayer = null, timerKey = "";
+function drawTimerCardContents(timeStr, pctText) {
+  cardBase(366, 235);
+
+  const ag = ctx.createLinearGradient(20, 20, 66, 66);
+  ag.addColorStop(0, "#f59e0b");
+  ag.addColorStop(1, "#ef7d3c");
+  fillRound(20, 20, 46, 46, 14, ag);
+  strokeRound(20, 20, 46, 46, 14, "rgba(255,255,255,0.16)");
+  ctx.font = "26px " + FONT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#fff";
+  ctx.fillText("🦊", 43, 44);
+  txt("Night Fox", 78, 37, { size: 16.5, weight: 800, baseline: "middle" });
+  txt("UPSC 2027 Aspirant", 78, 55, { size: 12, weight: 500, color: "#a7b7de", baseline: "middle" });
+
+  const liveW = 82;
+  fillRound(366 - 20 - liveW, 24, liveW, 22, 11, "rgba(52,211,153,0.12)");
+  strokeRound(366 - 20 - liveW, 24, liveW, 22, 11, "rgba(52,211,153,0.32)");
+  txt("STUDYING", 366 - 20 - liveW / 2, 36, { size: 10.5, weight: 800, color: "#6ee7b7", align: "center", baseline: "middle", ls: 1.0 });
+
+  const subj = "UPSC · Polity";
+  const sw = measure(subj, 12, 700) + 42;
+  fillRound(20, 80, sw, 26, 13, "rgba(59,130,246,0.16)");
+  strokeRound(20, 80, sw, 26, 13, "rgba(96,165,250,0.28)");
+  ctx.beginPath();
+  ctx.arc(32, 93, 3.5, 0, Math.PI * 2);
+  ctx.fillStyle = "#60a5fa";
+  ctx.fill();
+  txt(subj, 42, 93.5, { size: 12, weight: 700, color: "#cfe0ff", baseline: "middle" });
+
+  txt(timeStr, 20, 160, { size: 50, weight: 800, mono: true, ls: -2 });
+
+  fillRound(20, 176, 326, 9, 5, "rgba(255,255,255,0.08)");
+  txt("Today's goal · 4h 00m", 20, 208, { size: 11.5, weight: 500, color: "#a7b7de", baseline: "middle" });
+  txt(pctText, 346, 208, { size: 11.5, weight: 600, color: "#a7b7de", align: "right", baseline: "middle" });
+}
+function drawTimerCard(t) {
+  const p = easeOut(seg(t, 2.68, 0.6));
+  if (p <= 0) return;
+  const timeStr = fmtTime(2 * 3600 + 45 * 60 + 10 + Math.max(0, Math.floor(t - 3.2)));
+  const prog = clamp(0.69 + Math.max(0, t - 3.2) * 0.006, 0.69, 0.78);
+  const pctText = Math.round(prog * 100) + "%";
+  const key = timeStr + "|" + pctText;
+  if (!timerLayer) timerLayer = makeLayer(366, 235);
+  if (key !== timerKey) {
+    renderLayer(timerLayer, () => drawTimerCardContents(timeStr, pctText));
+    timerKey = key;
+  }
+  ctx.save();
+  ctx.globalAlpha *= p;
+  ctx.translate(642 + 366 / 2 + (1 - p) * 90, 140 + 235 / 2 + Math.sin(t * 0.9) * 4);
+  ctx.rotate((-3.2 + Math.sin(t * 0.7) * 0.35) * Math.PI / 180);
+  ctx.translate(-366 / 2, -235 / 2);
+  blitLayer(timerLayer);
+
+  // live progress fill (animated smoothly on top of the cached card)
+  const bg = ctx.createLinearGradient(20, 0, 346, 0);
+  bg.addColorStop(0, "#3b82f6");
+  bg.addColorStop(1, "#22d3ee");
+  fillRound(20, 176, 326 * prog, 9, 5, bg);
+  ctx.restore();
+}
+
+const BOARD = [
+  { rank: "🥇", name: "Aaditya", av: "🐯", avA: "#f59e0b", avB: "#ef4444", time: "8h 20m", pct: 0.94 },
+  { rank: "🥈", name: "You", av: "🦊", avA: "#f59e0b", avB: "#ef7d3c", time: "6h 48m", pct: 0.76, me: true },
+  { rank: "🥉", name: "Kanika", av: "🦉", avA: "#8b5cf6", avB: "#3b82f6", time: "5h 32m", pct: 0.62 },
+];
+const BOARD_BAR_W = 186;
+let boardLayer = null;
+function drawBoardCardContents() {
+  cardBase(372, 230);
+  txt("DAILY LEADERBOARD", 20, 36, { size: 12.5, weight: 800, color: "#a7b7de", ls: 1.1, baseline: "middle" });
+  txt("Today", 352, 36, { size: 11.5, weight: 700, color: "#60a5fa", align: "right", baseline: "middle" });
+
+  BOARD.forEach((r, i) => {
+    const rowY = 56 + i * 52;
+    fillRound(20, rowY, 332, 46, 13, r.me ? "rgba(59,130,246,0.15)" : "rgba(255,255,255,0.035)");
+    strokeRound(20, rowY, 332, 46, 13, r.me ? "rgba(96,165,250,0.36)" : "rgba(120,155,255,0.10)");
+    txt(r.rank, 35, rowY + 24, { size: 16, weight: 800, align: "center", baseline: "middle" });
+    const ag = ctx.createLinearGradient(46, rowY + 8, 76, rowY + 38);
+    ag.addColorStop(0, r.avA);
+    ag.addColorStop(1, r.avB);
+    fillRound(46, rowY + 8, 30, 30, 10, ag);
+    ctx.font = "15px " + FONT;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#fff";
+    ctx.fillText(r.av, 61, rowY + 24);
+    txt(r.name, 86, rowY + 16, { size: 13.5, weight: 750, baseline: "middle" });
+    fillRound(86, rowY + 28, BOARD_BAR_W, 4, 2, "rgba(255,255,255,0.08)");
+    txt(r.time, 338, rowY + 24, { size: 12, weight: 750, mono: true, color: "#cfe0ff", align: "right", baseline: "middle" });
+  });
+}
+function drawBoardCard(t) {
+  const p = easeOut(seg(t, 2.96, 0.6));
+  if (p <= 0) return;
+  if (!boardLayer) {
+    boardLayer = makeLayer(372, 230);
+    renderLayer(boardLayer, drawBoardCardContents);
+  }
+  ctx.save();
+  ctx.globalAlpha *= p;
+  ctx.translate(634 + 372 / 2 + (1 - p) * 90, 408 + 230 / 2 + Math.sin(t * 0.9 + 0.7) * 4);
+  ctx.rotate((2.2 + Math.sin(t * 0.6 + 1) * 0.35) * Math.PI / 180);
+  ctx.translate(-372 / 2, -230 / 2);
+  blitLayer(boardLayer);
+
+  // animated leaderboard bars
+  BOARD.forEach((r, i) => {
+    const rowY = 56 + i * 52;
+    const gp = easeInOut(seg(t, 3.72 + i * 0.1, 0.9));
+    if (gp <= 0) return;
+    const bg = ctx.createLinearGradient(86, 0, 86 + BOARD_BAR_W, 0);
+    bg.addColorStop(0, "#3b82f6");
+    bg.addColorStop(1, "#22d3ee");
+    fillRound(86, rowY + 28, Math.max(4, BOARD_BAR_W * r.pct * gp), 4, 2, bg);
+  });
+  ctx.restore();
+}
+
+const STAT_BARS = [42, 64, 50, 82, 100, 68, 76];
+const STAT_LABELS = ["M", "T", "W", "T", "F", "S", "S"];
+const HEAT = [1, 2, 1, 0, 2, 3, 1, 2, 1, 3, 2, 1, 2, 3, 1, 2, 0, 1, 3, 2, 1, 2, 3, 1, 2, 1, 3, 2];
+const STATS_GEOM = { areaX: 20, areaY: 58, areaH: 82, gap: 7, barW: (316 - 6 * 7) / 7, cols: 14, gapH: 4, cell: (316 - 13 * 4) / 14, hx: 20, hy: 168 };
+let statsLayer = null;
+function drawStatsCardContents() {
+  const { barW, cols, gapH, cell, hx, hy } = STATS_GEOM;
+  cardBase(356, 232);
+
+  txt("Your progress", 20, 38, { size: 15, weight: 800, baseline: "middle" });
+  const streak = "🔥 12 day streak";
+  const sw = measure(streak, 11, 750) + 22;
+  fillRound(356 - 20 - sw, 22, sw, 24, 12, "rgba(251,191,36,0.12)");
+  strokeRound(356 - 20 - sw, 22, sw, 24, 12, "rgba(251,191,36,0.30)");
+  txt(streak, 356 - 20 - sw / 2, 34.5, { size: 11, weight: 750, color: "#fcd34d", align: "center", baseline: "middle" });
+
+  STAT_LABELS.forEach((label, i) => {
+    const x = STATS_GEOM.areaX + i * (barW + STATS_GEOM.gap);
+    txt(label, x + barW / 2, 157, { size: 9.5, weight: 500, color: "#6d7fae", align: "center", baseline: "middle" });
+  });
+
+  HEAT.forEach((lvl, i) => {
+    const col = i % cols, row = Math.floor(i / cols);
+    const x = hx + col * (cell + gapH), y = hy + row * (cell + gapH);
+    fillRound(x, y, cell, cell, 3, "rgba(255,255,255,0.07)");
+  });
+}
+function drawStatsCard(t) {
+  const p = easeOut(seg(t, 3.24, 0.6));
+  if (p <= 0) return;
+  if (!statsLayer) {
+    statsLayer = makeLayer(356, 232);
+    renderLayer(statsLayer, drawStatsCardContents);
+  }
+  ctx.save();
+  ctx.globalAlpha *= p;
+  ctx.translate(650 + 356 / 2 + (1 - p) * 90, 694 + 232 / 2 + Math.sin(t * 0.9 + 1.4) * 4);
+  ctx.rotate((-2.4 + Math.sin(t * 0.65 + 2) * 0.35) * Math.PI / 180);
+  ctx.translate(-356 / 2, -232 / 2);
+  blitLayer(statsLayer);
+
+  const { areaX, areaY, areaH, gap, barW, cols, gapH, cell, hx, hy } = STATS_GEOM;
+
+  // animated weekly bars
+  STAT_BARS.forEach((h, i) => {
+    const gp = easeOut(seg(t, 3.65 + i * 0.07, 0.6));
+    if (gp <= 0) return;
+    const bh = Math.max(2, areaH * (h / 100) * gp);
+    const x = areaX + i * (barW + gap);
+    const y = areaY + areaH - bh;
+    const g = ctx.createLinearGradient(0, y, 0, y + bh);
+    if (h === 100) { g.addColorStop(0, "#67e8f9"); g.addColorStop(1, "#3b82f6"); }
+    else { g.addColorStop(0, "#60a5fa"); g.addColorStop(1, "#3b82f6"); }
+    ctx.save();
+    ctx.globalAlpha *= h === 100 ? 1 : 0.88;
+    fillRound(x, y, barW, bh, 5, g);
+    ctx.restore();
+  });
+
+  // heatmap cells lighting up
+  HEAT.forEach((lvl, i) => {
+    if (lvl <= 0) return;
+    const lit = easeOut(seg(t, 4.0 + i * 0.025, 0.25));
+    if (lit <= 0) return;
+    const col = i % cols, row = Math.floor(i / cols);
+    const x = hx + col * (cell + gapH), y = hy + row * (cell + gapH);
+    let color = "rgba(59,130,246,0.38)";
+    if (lvl === 2) color = "rgba(59,130,246,0.68)";
+    else if (lvl === 3) color = "#60a5fa";
+    ctx.save();
+    ctx.globalAlpha *= lit;
+    fillRound(x, y, cell, cell, 3, color);
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+function drawBadge(t) {
+  const p = easeOut(seg(t, 4.0, 0.5));
+  if (p <= 0) return;
+  const label = "Earn coins · Unlock avatars";
+  const tw = measure(label, 14, 750);
+  const w = 16 + 24 + 8 + tw + 16, h = 44;
+  const right = 994, top = 940;
+  ctx.save();
+  ctx.globalAlpha *= p;
+  ctx.translate(right - w / 2, top + h / 2 + Math.sin(t * 1.1) * 3);
+  ctx.rotate(-2.2 * Math.PI / 180);
+  ctx.translate(-w / 2, -h / 2);
+  ctx.save();
+  ctx.shadowColor = "rgba(1,4,18,0.6)";
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 12;
+  const g = ctx.createLinearGradient(0, 0, w, h);
+  g.addColorStop(0, "#1a2c60");
+  g.addColorStop(1, "#0c1736");
+  fillRound(0, 0, w, h, 14, g);
+  ctx.restore();
+  strokeRound(0.5, 0.5, w - 1, h - 1, 14, "rgba(130,165,255,0.34)");
+  const cg = ctx.createLinearGradient(16, 10, 40, 34);
+  cg.addColorStop(0, "#fde68a");
+  cg.addColorStop(1, "#f59e0b");
+  fillRound(16, 10, 24, 24, 12, cg);
+  txt("★", 28, 22.5, { size: 13, weight: 800, color: "#78350f", align: "center", baseline: "middle" });
+  txt(label, 48, 22.5, { size: 14, weight: 750, baseline: "middle" });
+  ctx.restore();
+}
+
+function drawMain(t) {
+  const mainOut = 1 - easeIn(seg(t, 9.5, 0.34));
+  if (mainOut <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= mainOut;
+  ctx.translate(0, -18 * (1 - mainOut));
+  const bIn = easeOut(seg(t, 2.22, 0.45));
+  if (bIn > 0) drawBrand(t, bIn);
+  drawHero(t);
+  drawFeatures(t);
+  drawCTA(t);
+  drawTimerCard(t);
+  drawBoardCard(t);
+  drawStatsCard(t);
+  drawBadge(t);
+  ctx.restore();
+}
+
+/* -------------------------------- End card -------------------------------- */
+function drawEnd(t) {
+  const a = easeOut(seg(t, 9.82, 0.45));
+  if (a <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= a;
+  const sc = 0.95 + 0.05 * easeOut(seg(t, 9.82, 0.6));
+  ctx.translate(540, 540);
+  ctx.scale(sc, sc);
+  ctx.translate(-540, -540);
+
+  // soft halo behind the end card
+  const rg = ctx.createRadialGradient(540, 470, 40, 540, 470, 420);
+  rg.addColorStop(0, "rgba(59,130,246,0.20)");
+  rg.addColorStop(1, "rgba(59,130,246,0)");
+  ctx.fillStyle = rg;
+  ctx.fillRect(60, 60, 960, 960);
+
+  const my = 286;
+  ctx.save();
+  ctx.shadowColor = "rgba(37,99,235,0.55)";
+  ctx.shadowBlur = 40;
+  ctx.shadowOffsetY = 18;
+  const mg = ctx.createLinearGradient(492, my, 588, my + 96);
+  mg.addColorStop(0, "#3b82f6");
+  mg.addColorStop(0.65, "#6366f1");
+  mg.addColorStop(1, "#22d3ee");
+  fillRound(492, my, 96, 96, 26, mg);
+  ctx.restore();
+  ctx.font = "48px " + FONT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#fff";
+  ctx.fillText("📚", 540, my + 51);
+
+  drawWordmark(540, 564, 148, "center", 1, -6);
+  txt("Study smart. Track every minute. Top the board.", 540, 626, { size: 29, weight: 650, color: "#dbe8ff", align: "center" });
+
+  const label = "Try Padho free  →";
+  const lw = measure(label, 24, 800);
+  const bw = lw + 64, bh = 70;
+  const bx = 540 - bw / 2, by = 682;
+  const pulse = 0.5 + 0.5 * Math.sin(t * 3.0);
+  ctx.save();
+  ctx.shadowColor = `rgba(37,99,235,${(0.55 + 0.25 * pulse).toFixed(3)})`;
+  ctx.shadowBlur = 34 + 20 * pulse;
+  ctx.shadowOffsetY = 14;
+  const bg = ctx.createLinearGradient(bx, by, bx + bw, by + bh);
+  bg.addColorStop(0, "#3b82f6");
+  bg.addColorStop(1, "#4f46e5");
+  fillRound(bx, by, bw, bh, 18, bg);
+  ctx.restore();
+  txt(label, 540, by + bh / 2 + 1, { size: 24, weight: 800, color: "#ffffff", align: "center", baseline: "middle" });
+
+  txt("padhoapp.pages.dev", 540, 816, { size: 26, weight: 750, color: "#9cc2ff", align: "center" });
+  txt("Free for students · No install needed", 540, 854, { size: 15.5, weight: 500, color: "#a7b7de", align: "center" });
+  ctx.restore();
+}
+
+function drawFrame(t) {
+  ctx.clearRect(0, 0, W, H);
+  drawBackground(t);
+  drawIntro(t);
+  drawMain(t);
+  drawEnd(t);
+}
+
+/* ------------------------------- Recording -------------------------------- */
+const params = new URLSearchParams(location.search);
+const ui = document.getElementById("ui");
+const st = document.getElementById("st");
+const btn = document.getElementById("rec");
+
+function warmup() {
+  for (const t of [0.2, 0.7, 1.3, 2.4, 3.4, 4.2, 4.8, 5.6, 6.5, 8.0, 10.0, 10.6, 11.6, 11.9]) drawFrame(t);
+  drawFrame(0);
+}
+
+if (params.has("t")) {
+  ui.style.display = "none";
+  drawFrame(parseFloat(params.get("t")) || 0);
+} else {
+  warmup();
+  btn.addEventListener("click", () => startRecording());
+}
+
+async function startRecording() {
+  if (window.__ad && window.__ad.state === "recording") return;
+  btn.disabled = true;
+  st.textContent = "preparing recorder…";
+  const candidates = [
+    "video/mp4;codecs=avc1.640028",
+    "video/mp4;codecs=avc1.4d4028",
+    "video/mp4;codecs=avc1.42E01E",
+    "video/mp4",
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8",
+    "video/webm",
+  ];
+  const mime = candidates.find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || "";
+  let rec, track;
+  try {
+    // frameRate 0 → frames are pushed manually for a steady 30 fps timeline
+    const stream = cv.captureStream(0);
+    track = stream.getVideoTracks()[0];
+    rec = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: 4000000 });
+  } catch (err) {
+    st.textContent = "recorder error: " + (err && err.message ? err.message : err);
+    btn.disabled = false;
+    return;
+  }
+  const chunks = [];
+  window.__ad = { state: "recording", progress: 0, mime, error: null, frames: 0 };
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onerror = (e) => {
+    window.__ad = { state: "error", error: String(e.error || e.name || "recorder error") };
+    st.textContent = "recording error";
+    btn.disabled = false;
+  };
+  rec.onstop = () => {
+    const type = mime || "video/webm";
+    const blob = new Blob(chunks, { type });
+    const ext = type.includes("mp4") ? "mp4" : "webm";
+    const url = URL.createObjectURL(blob);
+    window.__ad = { state: "done", size: blob.size, type, url, filename: "padho-ad-motion." + ext, frames: window.__ad.frames };
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = window.__ad.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    st.textContent = "Recording complete";
+    btn.disabled = false;
+  };
+  rec.start(100);
+
+  // Fixed 30 fps timeline: draw slot k at t = k/30 and push one frame. If a draw
+  // ever overruns a slot we skip forward so the video stays synced to real time.
+  const FPS = 30;
+  const FRAME_MS = 1000 / FPS;
+  const LAST_FRAME = Math.round(DURATION * FPS);
+  const t0 = performance.now();
+  let next = 0;
+  const step = () => {
+    if (!window.__ad || window.__ad.state !== "recording") return;
+    const now = performance.now();
+    let slot = t0 + next * FRAME_MS;
+    if (now > slot + FRAME_MS) {
+      next = Math.min(LAST_FRAME, Math.round((now - t0) / FRAME_MS));
+      slot = t0 + next * FRAME_MS;
+    }
+    const t = Math.min(next / FPS, DURATION);
+    drawFrame(t);
+    if (track && track.requestFrame) track.requestFrame();
+    window.__ad.frames++;
+    window.__ad.progress = Math.min(1, t / DURATION);
+    st.textContent = "recording " + t.toFixed(1) + "s / " + DURATION.toFixed(0) + "s";
+    if (next >= LAST_FRAME) {
+      // let the final frame settle before stopping
+      setTimeout(() => rec.stop(), 60);
+      return;
+    }
+    next++;
+    setTimeout(step, Math.max(0, slot + FRAME_MS - performance.now()));
+  };
+  step();
+}
+window.startRecording = startRecording;
+</script>
+</body>
+</html>
