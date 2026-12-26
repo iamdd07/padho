@@ -747,17 +747,36 @@ async function main() {
   check("tracker list after delete has 1", r.status === 200 && r.data.trackers.length === 1, r.data.trackers);
 
   console.log("== avatars & coins ==");
+  r = await anon.req("GET", "/api/config");
+  const rarities = r.data.rarities || [];
+  const rarityPrice = (id) => {
+    const row = rarities.find((x) => x.id === id);
+    return row ? row.price : 0;
+  };
+  const commonPrice = rarityPrice("common");
+  const legendPrice = rarityPrice("legendary");
+  check(
+    "rarity prices: common 50, rare 75, epic 100, legendary 500",
+    commonPrice === 50 && rarityPrice("rare") === 75 && rarityPrice("epic") === 100 && legendPrice === 500,
+    rarities,
+  );
+  // Top up alice (site admin) so she can afford the common avatar but not the legendary one.
+  r = await alice.req("GET", "/api/me");
+  const aliceId = r.data.user.id;
+  const grantCoins = commonPrice + 10;
+  r = await alice.req("PATCH", `/api/admin/users/${aliceId}`, { coins: grantCoins });
+  check("admin tops up own coins", r.status === 200 && r.data.user.coins === grantCoins, r);
   r = await alice.req("GET", "/api/avatars");
   const aliceCoins = r.data.coins;
   check("avatars overview", r.status === 200 && r.data.coins === aliceCoins && Array.isArray(r.data.owned) && r.data.avatars.length > 0 && r.data.owned.length === 0, r.data);
   r = await alice.req("POST", "/api/avatars/unlock", { id: avLegend.id });
-  check("unlock too expensive is 402 NOT_ENOUGH_COINS", r.status === 402 && r.data.code === "NOT_ENOUGH_COINS" && r.data.need === 10 - aliceCoins && r.data.coins === aliceCoins, r);
+  check("unlock too expensive is 402 NOT_ENOUGH_COINS", r.status === 402 && r.data.code === "NOT_ENOUGH_COINS" && r.data.need === legendPrice - aliceCoins && r.data.coins === aliceCoins, r);
   r = await alice.req("POST", "/api/avatars/unlock", { id: "nope" });
   check("unknown avatar 404", r.status === 404, r);
   r = await alice.req("POST", "/api/avatars/equip", { id: avCommon.id });
   check("equip unowned avatar is 403", r.status === 403, r);
   r = await alice.req("POST", "/api/avatars/unlock", { id: avCommon.id });
-  check("unlock common avatar spends 1 coin and equips", r.status === 200 && r.data.ok === true && r.data.coins === aliceCoins - 1 && r.data.avatar === avCommon.id, r);
+  check(`unlock common avatar spends ${commonPrice} coins and equips`, r.status === 200 && r.data.ok === true && r.data.coins === aliceCoins - commonPrice && r.data.avatar === avCommon.id, r);
   r = await alice.req("POST", "/api/avatars/unlock", { id: avCommon.id });
   check("unlock owned avatar is 409", r.status === 409, r);
   r = await alice.req("POST", "/api/avatars/equip", { id: "" });
@@ -765,7 +784,7 @@ async function main() {
   r = await alice.req("POST", "/api/avatars/equip", { id: avCommon.id });
   check("re-equip owned avatar", r.status === 200 && r.data.avatar === avCommon.id, r);
   r = await alice.req("GET", "/api/me");
-  check("me reflects avatar and coins", r.data.user.avatar === avCommon.id && r.data.user.coins === aliceCoins - 1, r.data.user);
+  check("me reflects avatar and coins", r.data.user.avatar === avCommon.id && r.data.user.coins === aliceCoins - commonPrice, r.data.user);
   // avatar shows up in leaderboard and group members
   r = await alice.req("GET", `/api/leaderboard?day=${today}&category=all`);
   check("leaderboard rows include avatar", r.status === 200 && r.data.rows.length >= 1 && r.data.rows[0].avatar === avCommon.id, r.data.rows[0]);
@@ -778,7 +797,7 @@ async function main() {
   check("early avatar ad claim is 409", r.status === 409 && r.data.code === "AD_NOT_FINISHED", r);
   await new Promise((res) => setTimeout(res, avAd.watchMs + 300));
   r = await alice.req("POST", "/api/ads/claim", { adSessionId: avAd.adSessionId });
-  check("avatar ad claim grants +1 coin, no stop", r.status === 200 && r.data.coins === aliceCoins && r.data.stopped === null, r);
+  check("avatar ad claim grants +1 coin, no stop", r.status === 200 && r.data.coins === aliceCoins - commonPrice + 1 && r.data.stopped === null, r);
 
   console.log("== admin RBAC & metrics ==");
   r = await anon.req("GET", "/api/admin/metrics");

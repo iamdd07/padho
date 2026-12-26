@@ -84,10 +84,10 @@ const SUBJECT_COLORS = [
 
 // Avatar catalogue. `price` comes from the rarity: 1 coin = 1 rewarded ad watched.
 const RARITIES = [
-  { id: "common", label: "Common", price: 1, color: "#9fb4e8" },
-  { id: "rare", label: "Rare", price: 3, color: "#38bdf8" },
-  { id: "epic", label: "Epic", price: 6, color: "#a78bfa" },
-  { id: "legendary", label: "Legendary", price: 10, color: "#fbbf24" },
+  { id: "common", label: "Common", price: 50, color: "#9fb4e8" },
+  { id: "rare", label: "Rare", price: 75, color: "#38bdf8" },
+  { id: "epic", label: "Epic", price: 100, color: "#a78bfa" },
+  { id: "legendary", label: "Legendary", price: 500, color: "#fbbf24" },
 ];
 const RARITY_BY_ID = new Map(RARITIES.map((r) => [r.id, r]));
 
@@ -1149,6 +1149,7 @@ export function configVersion(env) {
     env.AD_WATCH_SECONDS,
     env.GOOGLE_CLIENT_ID ? "g1" : "g0",
     env.GOOGLE_CLIENT_SECRET ? "s1" : "s0",
+    RARITIES.map((r) => `${r.id}:${r.price}`).join(","),
   ]
     .map((v) => String(v == null ? "" : v))
     .join("\u0001");
@@ -2766,7 +2767,10 @@ async function unlockAvatar({ env, user, request }) {
     .bind(price, user.id, price)
     .run();
   if (!upd.meta.changes) {
-    return json({ error: "Not enough coins. Watch an ad to earn more.", code: "NOT_ENOUGH_COINS", need: 1, coins }, 402);
+    const fresh = await env.DB.prepare("SELECT coins FROM users WHERE id = ?").bind(user.id).first();
+    const nowCoins = fresh ? Number(fresh.coins || 0) : 0;
+    const need = Math.max(1, price - nowCoins);
+    return json({ error: "Not enough coins. Watch an ad to earn more.", code: "NOT_ENOUGH_COINS", need, coins: nowCoins }, 402);
   }
   await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO user_avatars (user_id, avatar_id, unlocked_at) VALUES (?, ?, ?)").bind(user.id, id, now),
