@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1080, initial-scale=1" />
+<title>Padho — Ad Creative</title>
+<style>
+  :root {
+    --bg: #050a1c;
+    --surface: #0c1736;
+    --surface-2: #122048;
+    --surface-3: #1a2c60;
+    --ink: #eef4ff;
+    --ink-2: #a7b7de;
+    --ink-3: #6d7fae;
+    --line: rgba(120, 155, 255, 0.16);
+    --line-2: rgba(130, 165, 255, 0.3);
+    --accent: #3b82f6;
+    --accent-2: #6366f1;
+    --accent-600: #60a5fa;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1080px; height: 1080px; overflow: hidden; background: var(--bg); }
+  body { font-family: var(--font); color: var(--ink); -webkit-font-smoothing: antialiased; }
+
+  .poster {
+    position: relative;
+    width: 1080px;
+    height: 1080px;
+    overflow: hidden;
+    background:
+      radial-gradient(820px 620px at 92% -8%, rgba(37, 99, 235, 0.42) 0%, rgba(37, 99, 235, 0) 62%),
+      radial-gradient(700px 560px at -6% 18%, rgba(99, 102, 241, 0.3) 0%, rgba(99, 102, 241, 0) 60%),
+      radial-gradient(760px 520px at 52% 112%, rgba(14, 165, 233, 0.18) 0%, rgba(14, 165, 233, 0) 62%),
+      linear-gradient(160deg, #050a1c 0%, #081128 46%, #050b1f 100%);
+  }
+
+  .grid {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(96, 165, 250, 0.055) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(96, 165, 250, 0.055) 1px, transparent 1px);
+    background-size: 54px 54px;
+    -webkit-mask-image: radial-gradient(ellipse at 60% 42%, #000 20%, transparent 78%);
+    mask-image: radial-gradient(ellipse at 60% 42%, #000 20%, transparent 78%);
+  }
+
+  .orb { position: absolute; border-radius: 50%; filter: blur(2px); pointer-events: none; }
+  .orb.a { width: 520px; height: 520px; right: -160px; top: -180px; background: radial-gradient(circle, rgba(59,130,246,0.34), rgba(59,130,246,0) 68%); }
+  .orb.b { width: 460px; height: 460px; left: -200px; bottom: -180px; background: radial-gradient(circle, rgba(99,102,241,0.28), rgba(99,102,241,0) 68%); }
+
+  .content { position: relative; z-index: 2; width: 1080px; height: 1080px; padding: 56px 58px 48px; display: flex; flex-direction: column; }
+
+  /* Brand */
+  .brand { display: inline-flex; align-items: center; gap: 14px; }
+  .brand-mark {
+    width: 54px; height: 54px; border-radius: 16px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #3b82f6, #6366f1 65%, #22d3ee);
+    box-shadow: 0 12px 28px rgba(37, 99, 235, 0.45), inset 0 1px 0 rgba(255,255,255,0.35);
+    font-size: 27px;
+  }
+  .brand-name { font-size: 30px; font-weight: 800; letter-spacing: -0.03em; }
+  .brand-name span { color: var(--accent-600); }
+  .topline {
+    position: absolute; top: 60px; right: 58px;
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 15px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    color: #bcd3ff; background: rgba(59,130,246,0.14); border: 1px solid rgba(96,165,250,0.34);
+    padding: 10px 16px; border-radius: 999px;
+  }
+  .topline i { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 12px var(--green); }
+
+  /* Left hero */
+  .hero { margin-top: 50px; width: 590px; }
+  .eyebrow { font-size: 16px; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent-600); margin-bottom: 12px; }
+  h1 {
+    font-size: 132px; line-height: 0.92; font-weight: 850; letter-spacing: -0.055em;
+    background: linear-gradient(180deg, #ffffff 8%, #bcd6ff 58%, #6ea8ff 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    margin-left: -6px;
+  }
+  h1 .dot { color: #60a5fa; -webkit-text-fill-color: #60a5fa; }
+  .tagline { margin-top: 20px; font-size: 33px; line-height: 1.22; font-weight: 650; letter-spacing: -0.025em; color: #dbe8ff; }
+  .tagline span { color: #8ab6ff; }
+
+  /* Feature cards */
+  .features { margin-top: 34px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; width: 588px; }
+  .feat {
+    display: flex; align-items: center; gap: 12px;
+    padding: 13px 15px; border-radius: 16px;
+    background: linear-gradient(180deg, rgba(18,32,72,0.86), rgba(12,23,54,0.86));
+    border: 1px solid var(--line); box-shadow: inset 0 1px 0 rgba(255,255,255,0.05), 0 10px 24px rgba(1,4,16,0.35);
+  }
+  .feat .ic { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; font-size: 19px; flex-shrink: 0; background: rgba(59,130,246,0.16); border: 1px solid rgba(96,165,250,0.26); }
+  .feat strong { display: block; font-size: 16.5px; font-weight: 750; letter-spacing: -0.01em; }
+  .feat small { display: block; margin-top: 1px; font-size: 12.5px; color: var(--ink-2); }
+
+  /* CTA */
+  .cta-row { margin-top: auto; display: flex; align-items: center; gap: 18px; }
+  .cta {
+    display: inline-flex; align-items: center; gap: 12px;
+    padding: 18px 26px; border-radius: 16px;
+    font-size: 21px; font-weight: 800; letter-spacing: -0.01em; color: #fff;
+    background: linear-gradient(135deg, #3b82f6, #4f46e5);
+    box-shadow: 0 18px 40px rgba(37, 99, 235, 0.48), inset 0 1px 0 rgba(255,255,255,0.32);
+  }
+  .cta .arrow { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,0.18); font-size: 16px; }
+  .cta-note { font-size: 14.5px; line-height: 1.35; color: var(--ink-2); }
+  .cta-note strong { display: block; color: var(--ink); font-weight: 750; font-size: 15.5px; }
+  .cta-note code { font-family: ui-monospace, Consolas, monospace; font-size: 14px; color: #9cc2ff; }
+
+  /* Right visual cards */
+  .visual { position: absolute; right: 56px; top: 128px; width: 392px; height: 880px; z-index: 3; }
+
+  .card {
+    position: absolute; border-radius: 24px; padding: 20px;
+    background: linear-gradient(165deg, rgba(22,38,86,0.95), rgba(9,18,44,0.96));
+    border: 1px solid rgba(130,165,255,0.26);
+    box-shadow: 0 34px 70px rgba(1,4,18,0.72), inset 0 1px 0 rgba(255,255,255,0.08);
+  }
+
+  .timer-card { top: 12px; left: 10px; width: 366px; transform: rotate(-3.2deg); }
+  .timer-top { display: flex; align-items: center; gap: 12px; }
+  .avatar {
+    width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; font-size: 24px;
+    background: linear-gradient(135deg, #f59e0b, #ef7d3c); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.16);
+  }
+  .timer-top strong { display: block; font-size: 16.5px; font-weight: 800; }
+  .timer-top small { display: block; font-size: 12px; color: var(--ink-2); margin-top: 1px; }
+  .live { margin-left: auto; font-size: 10.5px; font-weight: 800; letter-spacing: 0.1em; color: #6ee7b7; background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.32); padding: 4px 9px; border-radius: 999px; }
+  .subject-pill { display: inline-flex; align-items: center; gap: 7px; margin-top: 16px; padding: 6px 11px; border-radius: 999px; font-size: 12px; font-weight: 700; color: #cfe0ff; background: rgba(59,130,246,0.16); border: 1px solid rgba(96,165,250,0.28); }
+  .subject-pill i { width: 7px; height: 7px; border-radius: 50%; background: #60a5fa; }
+  .timer-time { margin-top: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 50px; font-weight: 800; letter-spacing: -0.04em; line-height: 1; color: #f2f7ff; }
+  .timer-bar { margin-top: 16px; height: 9px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .timer-bar i { display: block; width: 72%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #3b82f6, #22d3ee); }
+  .timer-foot { display: flex; justify-content: space-between; margin-top: 8px; font-size: 11.5px; color: var(--ink-2); }
+
+  .board-card { top: 280px; left: 2px; width: 372px; transform: rotate(2.2deg); }
+  .card-title { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; font-weight: 800; letter-spacing: 0.09em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 12px; }
+  .card-title span { color: var(--accent-600); letter-spacing: 0; text-transform: none; font-size: 11.5px; }
+  .lb-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 13px; background: rgba(255,255,255,0.035); border: 1px solid rgba(120,155,255,0.1); margin-bottom: 8px; }
+  .lb-row.me { background: rgba(59,130,246,0.15); border-color: rgba(96,165,250,0.36); }
+  .lb-rank { width: 26px; font-size: 16px; font-weight: 800; color: var(--ink-2); text-align: center; flex-shrink: 0; }
+  .lb-av { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; font-size: 15px; flex-shrink: 0; }
+  .lb-info { flex: 1; min-width: 0; }
+  .lb-info strong { display: block; font-size: 13.5px; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lb-info .lb-bar { height: 4px; border-radius: 99px; background: rgba(255,255,255,0.08); margin-top: 5px; overflow: hidden; }
+  .lb-info .lb-bar i { display: block; height: 100%; background: linear-gradient(90deg, #3b82f6, #22d3ee); border-radius: inherit; }
+  .lb-time { font-size: 12px; font-weight: 750; color: #cfe0ff; font-family: ui-monospace, Consolas, monospace; flex-shrink: 0; }
+
+  .stats-card { top: 566px; left: 18px; width: 356px; transform: rotate(-2.4deg); padding: 18px 20px 16px; }
+  .stats-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .stats-head strong { font-size: 15px; font-weight: 800; }
+  .streak { font-size: 11px; font-weight: 750; color: #fcd34d; background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.3); border-radius: 999px; padding: 4px 9px; }
+  .bars { display: flex; align-items: flex-end; gap: 7px; height: 82px; padding-top: 4px; }
+  .bars i { flex: 1; border-radius: 5px 5px 3px 3px; background: linear-gradient(180deg, #60a5fa, #3b82f6); opacity: 0.88; }
+  .bars i.hi { background: linear-gradient(180deg, #67e8f9, #3b82f6); opacity: 1; }
+  .bars span { flex: 1; text-align: center; font-size: 9px; color: var(--ink-3); margin-top: 5px; }
+  .bar-col { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; height: 100%; }
+  .heat { display: grid; grid-template-columns: repeat(14, 1fr); gap: 4px; margin-top: 12px; }
+  .heat i { aspect-ratio: 1; border-radius: 3px; background: rgba(255,255,255,0.07); }
+  .heat i.l1 { background: rgba(59,130,246,0.35); }
+  .heat i.l2 { background: rgba(59,130,246,0.62); }
+  .heat i.l3 { background: #60a5fa; }
+
+  .float-badge {
+    position: absolute; z-index: 4; right: 30px; top: 812px; transform: rotate(-2.2deg);
+    display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 14px;
+    background: linear-gradient(160deg, #1a2c60, #0c1736); border: 1px solid rgba(130,165,255,0.34);
+    box-shadow: 0 18px 36px rgba(1,4,18,0.6);
+    font-size: 14px; font-weight: 750; white-space: nowrap;
+  }
+  .float-badge .coin { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; background: linear-gradient(135deg, #fde68a, #f59e0b); color: #78350f; }
+</style>
+</head>
+<body>
+<div class="poster" tabindex="0" role="img" aria-label="Padho ad creative">
+  <div class="grid"></div>
+  <div class="orb a"></div>
+  <div class="orb b"></div>
+
+  <div class="content">
+    <div class="brand">
+      <div class="brand-mark">📚</div>
+      <div class="brand-name">Padho<span>.</span></div>
+    </div>
+    <div class="topline"><i></i> Free for students</div>
+
+    <div class="hero">
+      <p class="eyebrow">Study timer · Planner · Groups</p>
+      <h1>Padho<span class="dot">.</span></h1>
+      <p class="tagline">Study smart. Track every minute.<br /><span>Top the board.</span></p>
+
+      <div class="features">
+        <div class="feat">
+          <div class="ic">⏱️</div>
+          <div><strong>Focus Timer</strong><small>Subjects & daily goals</small></div>
+        </div>
+        <div class="feat">
+          <div class="ic">🏆</div>
+          <div><strong>Daily Ranking</strong><small>Compete with students</small></div>
+        </div>
+        <div class="feat">
+          <div class="ic">👥</div>
+          <div><strong>Study Groups</strong><small>Live status, nudges & chat</small></div>
+        </div>
+        <div class="feat">
+          <div class="ic">📊</div>
+          <div><strong>Stats & Planner</strong><small>Streaks, goals & to-dos</small></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cta-row">
+      <div class="cta">Try Padho free <span class="arrow">→</span></div>
+      <div class="cta-note">
+        <strong>padhoapp.pages.dev</strong>
+        <code>No install · Mobile + desktop</code>
+      </div>
+    </div>
+  </div>
+
+  <div class="visual">
+    <div class="card timer-card">
+      <div class="timer-top">
+        <div class="avatar">🦊</div>
+        <div><strong>Night Fox</strong><small>UPSC 2027 Aspirant</small></div>
+        <span class="live">STUDYING</span>
+      </div>
+      <div class="subject-pill"><i></i> UPSC · Polity</div>
+      <div class="timer-time">02:45:10</div>
+      <div class="timer-bar"><i></i></div>
+      <div class="timer-foot"><span>Today's goal · 4h 00m</span><span>69%</span></div>
+    </div>
+
+    <div class="card board-card">
+      <div class="card-title">Daily Leaderboard <span>Today</span></div>
+      <div class="lb-row">
+        <div class="lb-rank">🥇</div>
+        <div class="lb-av" style="background:linear-gradient(135deg,#f59e0b,#ef4444)">🐯</div>
+        <div class="lb-info"><strong>Aaditya</strong><div class="lb-bar"><i style="width:94%"></i></div></div>
+        <div class="lb-time">8h 20m</div>
+      </div>
+      <div class="lb-row me">
+        <div class="lb-rank">🥈</div>
+        <div class="lb-av" style="background:linear-gradient(135deg,#f59e0b,#ef7d3c)">🦊</div>
+        <div class="lb-info"><strong>You</strong><div class="lb-bar"><i style="width:76%"></i></div></div>
+        <div class="lb-time">6h 48m</div>
+      </div>
+      <div class="lb-row">
+        <div class="lb-rank">🥉</div>
+        <div class="lb-av" style="background:linear-gradient(135deg,#8b5cf6,#3b82f6)">🦉</div>
+        <div class="lb-info"><strong>Kanika</strong><div class="lb-bar"><i style="width:62%"></i></div></div>
+        <div class="lb-time">5h 32m</div>
+      </div>
+    </div>
+
+    <div class="card stats-card">
+      <div class="stats-head"><strong>Your progress</strong><span class="streak">🔥 12 day streak</span></div>
+      <div class="bars">
+        <div class="bar-col"><i style="height:42%"></i><span>M</span></div>
+        <div class="bar-col"><i style="height:64%"></i><span>T</span></div>
+        <div class="bar-col"><i style="height:50%"></i><span>W</span></div>
+        <div class="bar-col"><i style="height:82%"></i><span>T</span></div>
+        <div class="bar-col"><i class="hi" style="height:100%"></i><span>F</span></div>
+        <div class="bar-col"><i style="height:68%"></i><span>S</span></div>
+        <div class="bar-col"><i style="height:76%"></i><span>S</span></div>
+      </div>
+      <div class="heat">
+        <i class="l1"></i><i class="l2"></i><i class="l1"></i><i></i><i class="l2"></i><i class="l3"></i><i class="l1"></i>
+        <i class="l2"></i><i class="l1"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i>
+        <i class="l1"></i><i class="l2"></i><i></i><i class="l1"></i><i class="l3"></i><i class="l2"></i><i class="l1"></i>
+        <i class="l2"></i><i class="l3"></i><i class="l1"></i><i class="l2"></i><i class="l1"></i><i class="l3"></i><i class="l2"></i>
+      </div>
+    </div>
+
+    <div class="float-badge"><span class="coin">★</span> Earn coins · Unlock avatars</div>
+  </div>
+</div>
+</body>
+</html>
