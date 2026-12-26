@@ -2335,6 +2335,192 @@ async function resolveReport({ env, user, params, request }) {
 }
 
 // ---------------------------------------------------------------------------
+// Admin-only: full user management (list, inspect, edit, reset password, delete)
+// ---------------------------------------------------------------------------
+
+const ADMIN_USER_SELECT = `SELECT u.id, u.username, u.display_name, u.email, u.google_sub, u.password_hash,
+    u.category, u.nudges_enabled, u.coins, u.avatar, u.role, u.created_at,
+    (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS active_sessions,
+    (SELECT COUNT(*) FROM group_members gm WHERE gm.user_id = u.id) AS group_count,
+    (SELECT COALESCE(SUM(CASE WHEN ss.ended_at IS NOT NULL THEN ss.ended_at - ss.started_at ELSE 0 END), 0)
+       FROM study_sessions ss WHERE ss.user_id = u.id) AS study_ms
+  FROM users u`;
+
+function mapAdminUser(r) {
+  return {
+    id: r.id,
+    username: r.username,
+    displayName: r.display_name,
+    email: r.email || null,
+    category: r.category,
+    nudgesEnabled: Boolean(r.nudges_enabled),
+    coins: Number(r.coins || 0),
+    avatar: r.avatar || "",
+    role: r.role === "admin" ? "admin" : "user",
+    createdAt: Number(r.created_at || 0),
+    activeSessions: Number(r.active_sessions || 0),
+    groupCount: Number(r.group_count || 0),
+    studySeconds: Math.max(0, Math.round(Number(r.study_ms || 0) / 1000)),
+    hasGoogle: Boolean(r.google_sub),
+    hasPassword: Boolean(r.password_hash),
+  };
+}
+
+async function adminListUsers({ env, url }) {
+  const now = Date.now();
+  const q = String(url.searchParams.get("q") || "").trim().slice(0, 40);
+  const limit = clampInt(url.searchParams.get("limit"), 1, 200, 200);
+  let rows;
+  if (q) {
+    const pat = likeContains(q);
+    const res = await env.DB.prepare(
+      `${ADMIN_USER_SELECT} WHERE u.username LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\' ORDER BY u.id ASC LIMIT ?`,
+    )
+      .bind(now, pat, pat, limit)
+      .all();
+    rows = res.results;
+  } else {
+    const res = await env.DB.prepare(`${ADMIN_USER_SELECT} ORDER BY u.id ASC LIMIT ?`).bind(now, limit).all();
+    rows = res.results;
+  }
+  const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first();
+  return json({ users: (rows || []).map(mapAdminUser), total: Number(total.n || 0), queried: q, now });
+}
+
+async function adminGetUser({ env, params }) {
+  const id = toInt(params[0]);
+  if (id === null) return bad("Invalid user id.");
+  const now = Date.now();
+  const row = await env.DB.prepare(`${ADMIN_USER_SELECT} WHERE u.id = ?`).bind(now, id).first();
+  if (!row) return bad("User not found.", 404);
+  const groups = await env.DB.prepare(
+    `SELECT g.id, g.name, g.code, g.owner_id, g.member_limit,
+       (SELECT COUNT(*) FROM group_members x WHERE x.group_id = g.id) AS member_count
+     FROM groups g JOIN group_members gm ON gm.group_id = g.id
+     WHERE gm.user_id = ? ORDER BY g.id ASC`,
+  )
+    .bind(id)
+    .all();
+  const msgCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM group_messages WHERE user_id = ?").bind(id).first();
+  const unlocked = await env.DB.prepare("SELECT avatar_id FROM user_avatars WHERE user_id = ? ORDER BY unlocked_at ASC")
+    .bind(id)
+    .all();
+  return json({
+    user: mapAdminUser(row),
+    groups: (groups.results || []).map((g) => ({
+      id: g.id,
+      name: g.name,
+      code: g.code,
+      memberCount: Number(g.member_count || 0),
+      isOwner: g.owner_id === id,
+    })),
+    messageCount: Number(msgCount.n || 0),
+    ownedAvatars: (unlocked.results || []).map((a) => a.avatar_id),
+    now,
+  });
+}
+
+async function adminUpdateUser({ env, user, params, request }) {
+  const targetId = toInt(params[0]);
+  if (targetId === null) return bad("Invalid user id.");
+  const body = await readJson(request);
+  if (!body) return bad("Invalid request body.");
+  const target = await env.DB.prepare("SELECT id, username, role, avatar FROM users WHERE id = ?").bind(targetId).first();
+  if (!target) return bad("User not found.", 404);
+  const isAdminTarget = target.role === "admin";
+  if (body.role !== undefined && body.role !== (isAdminTarget ? "admin" : "user")) {
+    return bad("Admin roles can't be changed here.", 403);
+  }
+
+  const sets = [];
+  const binds = [];
+  if (body.username !== undefined) {
+    const username = String(body.username).trim();
+    if (!USERNAME_RE.test(username)) return bad("Username must be 3–20 characters: letters, numbers or underscores.");
+    if (isAdminTarget && username !== target.username) return bad("The admin username can't be changed.", 403);
+    if (username.toLowerCase() !== String(target.username).toLowerCase()) {
+      if (await isBlockedUsername(env, username)) return bad("That username is blocked.", 409);
+      const taken = await env.DB.prepare("SELECT id FROM users WHERE username = ? AND id <> ?")
+        .bind(username, targetId)
+        .first();
+      if (taken) return bad("That username is taken. Try another.", 409);
+    }
+    sets.push("username = ?");
+    binds.push(username);
+  }
+  if (body.displayName !== undefined) {
+    const name = String(body.displayName).trim();
+    if (name.length < 1 || name.length > 30) return bad("Display name must be 1–30 characters.");
+    sets.push("display_name = ?");
+    binds.push(name);
+  }
+  if (body.category !== undefined) {
+    if (!CATEGORY_IDS.has(body.category)) return bad("Unknown category.");
+    sets.push("category = ?");
+    binds.push(body.category);
+  }
+  if (body.coins !== undefined) {
+    const coins = toInt(body.coins);
+    if (coins === null || coins < 0 || coins > 1000000000) {
+      return bad("Coins must be a whole number between 0 and 1,000,000,000.");
+    }
+    sets.push("coins = ?");
+    binds.push(coins);
+  }
+  if (body.avatar !== undefined) {
+    const avatar = String(body.avatar || "").trim();
+    if (avatar && !AVATAR_BY_ID.has(avatar)) return bad("Avatar not found.");
+    sets.push("avatar = ?");
+    binds.push(avatar);
+  }
+  if (body.nudgesEnabled !== undefined) {
+    sets.push("nudges_enabled = ?");
+    binds.push(body.nudgesEnabled ? 1 : 0);
+  }
+  let passwordChanged = false;
+  if (body.password !== undefined && body.password !== null && body.password !== "") {
+    const pw = String(body.password);
+    if (pw.length < 6 || pw.length > 100) return bad("Password must be 6–100 characters.");
+    const { hash, salt } = await hashPassword(pw);
+    sets.push("password_hash = ?", "salt = ?");
+    binds.push(hash, salt);
+    passwordChanged = true;
+  }
+  const revokeSessions = passwordChanged || body.signOutAll === true;
+  if (sets.length === 0 && !revokeSessions) return bad("Nothing to update.");
+
+  if (sets.length) {
+    binds.push(targetId);
+    try {
+      await env.DB.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`)
+        .bind(...binds)
+        .run();
+    } catch (err) {
+      if (String(err && err.message ? err.message : err).includes("UNIQUE")) {
+        return bad("That username is taken. Try another.", 409);
+      }
+      throw err;
+    }
+  }
+  if (body.avatar) {
+    // Admin-granted avatar: mark it owned so the user keeps it after equip.
+    await env.DB.prepare("INSERT OR IGNORE INTO user_avatars (user_id, avatar_id, unlocked_at) VALUES (?, ?, ?)")
+      .bind(targetId, String(body.avatar), Date.now())
+      .run();
+  }
+  let sessionsRevoked = 0;
+  if (revokeSessions) {
+    const currentToken = targetId === user.id ? readSessionToken(request) : null;
+    const res = currentToken
+      ? await env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND token <> ?").bind(targetId, currentToken).run()
+      : await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(targetId).run();
+    sessionsRevoked = res.meta.changes || 0;
+  }
+  const updated = await env.DB.prepare(`${ADMIN_USER_SELECT} WHERE u.id = ?`).bind(Date.now(), targetId).first();
+  return json({ ok: true, user: mapAdminUser(updated), sessionsRevoked, now: Date.now() });
+}
+
+// ---------------------------------------------------------------------------
 // Admin-only: delete any user; manage the blocked-username list
 // ---------------------------------------------------------------------------
 
@@ -2342,8 +2528,9 @@ async function deleteUser({ env, user, params }) {
   const targetId = toInt(params[0]);
   if (targetId === null) return bad("Invalid user id.");
   if (targetId === user.id) return bad("You can't delete your own account.", 400);
-  const row = await env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(targetId).first();
+  const row = await env.DB.prepare("SELECT id, role FROM users WHERE id = ?").bind(targetId).first();
   if (!row) return bad("User not found.", 404);
+  if (row.role === "admin") return bad("Admin accounts can't be deleted.", 403);
   // groups.owner_id has no ON DELETE action, so remove groups this user owns first.
   const owned = await env.DB.prepare("SELECT id FROM groups WHERE owner_id = ?").bind(targetId).all();
   for (const g of owned.results) await deleteGroupRows(env, g.id);
@@ -2992,7 +3179,10 @@ const ROUTES = [
   { method: "GET", pattern: /^\/api\/admin\/metrics$/, handler: adminMetrics, admin: true },
   { method: "GET", pattern: /^\/api\/admin\/analytics$/, handler: adminAnalytics, admin: true },
 
-  // Admin-only: delete any user, manage the blocked-username list.
+  // Admin-only: full user management, blocked-username list.
+  { method: "GET", pattern: /^\/api\/admin\/users$/, handler: adminListUsers, admin: true },
+  { method: "GET", pattern: /^\/api\/admin\/users\/(\d+)$/, handler: adminGetUser, admin: true },
+  { method: "PATCH", pattern: /^\/api\/admin\/users\/(\d+)$/, handler: adminUpdateUser, admin: true },
   { method: "DELETE", pattern: /^\/api\/users\/(\d+)$/, handler: deleteUser, admin: true },
   { method: "GET", pattern: /^\/api\/admin\/blocklist$/, handler: listBlockedUsernames, admin: true },
   { method: "PUT", pattern: /^\/api\/admin\/blocklist$/, handler: setBlockedUsernames, admin: true },

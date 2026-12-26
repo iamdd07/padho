@@ -4665,3 +4665,184 @@ html {
     font-size: 11px;
   }
 }
+
+/* --- Site-admin user management ------------------------------------------- */
+
+.admin-clickable {
+  cursor: pointer;
+}
+
+.chat-msg-head strong.admin-clickable:hover {
+  color: var(--accent-600);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.member-info.admin-clickable:hover .member-name {
+  color: var(--accent-600);
+}
+
+.rank-row.admin-clickable:hover,
+.podium-item.admin-clickable:hover {
+  border-color: var(--accent-600);
+}
+
+.admin-user-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--accent-600);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.admin-user-link:hover {
+  color: var(--ink);
+}
+
+.admin-user-search {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+
+.admin-user-search .input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  font-size: 14px;
+}
+
+.admin-user-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 46vh;
+  overflow-y: auto;
+  margin-bottom: 14px;
+  padding-right: 2px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.admin-user-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.admin-user-row:hover {
+  border-color: var(--accent-600);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.admin-user-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.admin-user-main strong {
+  font-size: 14px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.admin-user-main small {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-user-go {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent-600);
+  white-space: nowrap;
+}
+
+.admin-user-stats {
+  margin: 12px 0;
+}
+
+.admin-user-form .field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.admin-user-group {
+  text-decoration: none;
+  color: inherit;
+}
+
+.admin-user-group:hover {
+  border-color: var(--accent-600);
+}
+
+.blocklist-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 14px;
+  max-height: 36vh;
+  overflow-y: auto;
+}
+
+.blocklist-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px 5px 10px;
+  border-radius: 999px;
+  background: rgba(248, 113, 113, 0.1);
+  border: 1px solid rgba(248, 113, 113, 0.3);
+  color: #fecaca;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.blocklist-chip button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  line-height: 1;
+  font-size: 11px;
+}
+
+.blocklist-chip button:hover {
+  background: rgba(248, 113, 113, 0.25);
+}
+
+@media (max-width: 560px) {
+  .admin-user-form .field-grid {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .admin-user-go {
+    display: none;
+  }
+}

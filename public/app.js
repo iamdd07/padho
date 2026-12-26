@@ -2476,11 +2476,24 @@ function drawGroupDetail(data) {
   globalTick();
 }
 
+function isSiteAdmin() {
+  return Boolean(state.user && state.user.role === "admin");
+}
+
+// When the viewer is the site admin, any user name/row becomes a shortcut to
+// the full user-management modal. Non-admins get plain HTML as before.
+function adminUserAttrs(userId) {
+  const id = Number(userId);
+  if (!isSiteAdmin() || !Number.isFinite(id) || id <= 0) return "";
+  return ` data-action="admin-view-user" data-id="${id}"`;
+}
+
 function chatMessageHtml(m) {
   const mine = state.user && m.userId === state.user.id;
+  const adminAttr = !mine ? adminUserAttrs(m.userId) : "";
   return `<div class="chat-msg ${mine ? "mine" : ""}">
     <div class="chat-msg-head">
-      <strong>${esc(m.displayName)}</strong>
+      <strong${adminAttr ? ` class="admin-clickable"${adminAttr} title="Site admin: manage this user"` : ""}>${esc(m.displayName)}</strong>
       <span class="muted small">${fmtClock(m.createdAt)}</span>
       ${!mine ? `<button class="chat-report" data-action="report-message" data-msg="${m.id}" data-name="${esc(m.displayName)}" title="Report message">⚑</button>` : ""}
     </div>
@@ -2573,9 +2586,10 @@ async function openAdminReports() {
         ? `<div class="report-list">${reports
             .map(
               (r) => `<div class="report-item">
-                <p><span class="tag owner">${esc(r.target_type)} #${r.target_id}</span> <span class="muted small">by @${esc(r.reporter_name)}</span></p>
+                <p><span class="tag owner">${esc(r.target_type)} #${r.target_id}</span> <span class="muted small">by <button type="button" class="admin-user-link" data-action="admin-view-user" data-id="${Number(r.reporter_id) || 0}">@${esc(r.reporter_name)}</button></span></p>
                 <p>${esc(r.reason)}</p>
                 <div class="report-actions">
+                  ${r.target_type === "user" ? `<button class="mini-btn" data-action="admin-view-user" data-id="${Number(r.target_id) || 0}">Open user</button>` : ""}
                   <button class="mini-btn" data-action="dismiss-report" data-id="${r.id}">Dismiss</button>
                   <button class="mini-btn danger" data-action="delete-report" data-id="${r.id}">Delete content</button>
                 </div>
@@ -2652,6 +2666,189 @@ async function openAdminAnalytics() {
     <div class="modal-actions"><button class="btn btn-ghost" data-action="close-modal">Close</button></div>`);
 }
 
+async function openAdminUsers(query = state.ui.adminUsersQuery || "") {
+  state.ui.adminUsersQuery = query;
+  const data = await api(`/api/admin/users${query ? `?q=${encodeURIComponent(query)}` : ""}`);
+  const users = data.users || [];
+  const rows = users
+    .map((u) => {
+      const av = avBody(u.displayName, u.avatar);
+      return `<button type="button" class="admin-user-row" data-action="admin-view-user" data-id="${u.id}">
+        <span class="member-avatar${av.emoji ? " av-emoji" : ""}" style="background:${av.bg}">${av.html}</span>
+        <span class="admin-user-main">
+          <strong>${esc(u.displayName)}${u.role === "admin" ? ' <span class="tag owner">SITE ADMIN</span>' : ""}${state.user && u.id === state.user.id ? ' <span class="tag">You</span>' : ""}</strong>
+          <small>@${esc(u.username)} · #${u.id} · ${u.coins} coins · ${fmtHM(u.studySeconds)} studied · ${u.groupCount} group${u.groupCount === 1 ? "" : "s"}${u.activeSessions ? ` · ${u.activeSessions} active` : ""}</small>
+        </span>
+        <span class="admin-user-go">Manage →</span>
+      </button>`;
+    })
+    .join("");
+  openModal(`
+    <div class="modal-head"><h3>👥 Users <span class="muted small">(${users.length}${query ? ` of ${data.total || users.length}` : ""})</span></h3><button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button></div>
+    <p class="muted small">Click any user to edit their profile, coins, avatar, password, sessions, or delete them. Admin accounts are protected.</p>
+    <form class="admin-user-search" data-form="admin-user-search" novalidate>
+      <input class="input" type="search" name="q" value="${esc(query)}" placeholder="Search by name or @username…" aria-label="Search users" autocomplete="off" />
+      <button class="btn btn-soft btn-sm" type="submit">Search</button>
+    </form>
+    <div class="admin-user-list">${rows || '<p class="muted small">No users found.</p>'}</div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" data-action="open-admin-blocklist">🚫 Blocked names</button>
+      <button class="btn btn-ghost" data-action="close-modal">Close</button>
+    </div>`);
+}
+
+async function openAdminBlocklist() {
+  const data = await api("/api/admin/blocklist");
+  const names = data.names || [];
+  const chips = names
+    .map(
+      (n) =>
+        `<span class="blocklist-chip">${esc(n)}<button type="button" data-action="admin-unblock" data-name="${esc(n)}" aria-label="Unblock ${esc(n)}">✕</button></span>`,
+    )
+    .join("");
+  openModal(`
+    <div class="modal-head"><h3>🚫 Blocked usernames</h3><button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button></div>
+    <p class="muted small">Sign-ups using these usernames are rejected (18+ / inappropriate names are also filtered automatically).</p>
+    <form class="admin-user-search" data-form="admin-blocklist-add" novalidate>
+      <input class="input" name="name" placeholder="Add a username to block…" maxlength="30" autocomplete="off" aria-label="Username to block" />
+      <button class="btn btn-soft btn-sm" type="submit">Block</button>
+    </form>
+    <p class="form-error" data-form-error></p>
+    <div class="blocklist-chips">${chips || '<p class="muted small">No blocked usernames.</p>'}</div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" data-action="open-admin-users">← Users</button>
+      <button type="button" class="btn btn-ghost" data-action="close-modal">Close</button>
+    </div>`);
+}
+
+async function adminUnblock(name) {
+  await api(`/api/admin/blocklist/${encodeURIComponent(name)}`, { method: "DELETE" });
+  toast(`Unblocked ${name}`, "success");
+  await openAdminBlocklist();
+}
+
+async function submitAdminBlocklistAdd(form) {
+  const name = String(new FormData(form).get("name") || "").trim().toLowerCase();
+  if (!/^[a-z0-9_]{2,30}$/.test(name)) throw new Error("Use 2–30 letters, numbers or underscores.");
+  const data = await api("/api/admin/blocklist");
+  const names = data.names || [];
+  if (names.includes(name)) throw new Error("That username is already blocked.");
+  const btn = form.querySelector('button[type="submit"]');
+  setBusy(btn, true);
+  try {
+    await api("/api/admin/blocklist", { method: "PUT", body: { names: [...names, name] } });
+    toast(`Blocked ${name}`, "success");
+    await openAdminBlocklist();
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+async function openAdminUser(userId) {
+  const data = await api(`/api/admin/users/${userId}`);
+  const u = data.user;
+  const av = avBody(u.displayName, u.avatar);
+  const isSelf = state.user && state.user.id === u.id;
+  const cats = state.config.categories || [];
+  const avatars = state.config.avatars || [];
+  const groupsHtml = (data.groups || [])
+    .map(
+      (g) =>
+        `<a class="traffic-row admin-user-group" href="#/group/${g.id}"><span>${esc(g.name)} <span class="muted small">· ${g.memberCount} member${g.memberCount === 1 ? "" : "s"}</span>${g.isOwner ? ' <span class="tag owner">OWNER</span>' : ""}</span><span>Open →</span></a>`,
+    )
+    .join("");
+  openModal(`
+    <div class="modal-head"><h3>${esc(u.displayName)} <span class="muted small">#${u.id}</span></h3><button class="icon-btn" data-action="close-modal" aria-label="Close">✕</button></div>
+    <div class="account-head">
+      <span class="member-avatar lg${av.emoji ? " av-emoji" : ""}" style="background:${av.bg}">${av.html}</span>
+      <div>
+        <p class="account-name">${esc(u.displayName)}${u.role === "admin" ? ' <span class="tag owner">Site admin</span>' : ""}${isSelf ? ' <span class="tag">You</span>' : ""}</p>
+        <p class="muted small">@${esc(u.username)}${u.email ? ` · ${esc(u.email)}` : ""} · joined ${new Date(u.createdAt).toLocaleDateString()}</p>
+        <p class="muted small">${u.activeSessions} active login${u.activeSessions === 1 ? "" : "s"} · ${data.messageCount} chat message${data.messageCount === 1 ? "" : "s"} · ${(data.ownedAvatars || []).length} avatar${(data.ownedAvatars || []).length === 1 ? "" : "s"} unlocked${u.hasGoogle ? " · Google linked" : ""}</p>
+      </div>
+    </div>
+    <div class="traffic-stats admin-user-stats">
+      <div class="traffic-stat"><span>Coins</span><strong>${u.coins}</strong><small>wallet</small></div>
+      <div class="traffic-stat"><span>Studied</span><strong>${fmtHM(u.studySeconds)}</strong><small>all time</small></div>
+      <div class="traffic-stat"><span>Groups</span><strong>${u.groupCount}</strong><small>memberships</small></div>
+      <div class="traffic-stat"><span>Sessions</span><strong>${u.activeSessions}</strong><small>active logins</small></div>
+    </div>
+    <form class="admin-user-form" data-form="admin-edit-user" data-id="${u.id}" novalidate>
+      <div class="field-grid">
+        <div class="field"><label for="au-username">Username</label><input id="au-username" name="username" value="${esc(u.username)}" ${u.role === "admin" ? "readonly" : ""} required /></div>
+        <div class="field"><label for="au-display">Display name</label><input id="au-display" name="displayName" maxlength="30" value="${esc(u.displayName)}" required /></div>
+      </div>
+      <div class="field-grid">
+        <div class="field"><label for="au-cat">Study category</label><select id="au-cat" name="category">${cats.map((c) => `<option value="${esc(c.id)}" ${c.id === u.category ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select></div>
+        <div class="field"><label for="au-coins">Coins</label><input id="au-coins" name="coins" type="number" min="0" step="1" value="${u.coins}" required /></div>
+      </div>
+      <div class="field-grid">
+        <div class="field"><label for="au-avatar">Avatar</label><select id="au-avatar" name="avatar"><option value="">Initial (default)</option>${avatars.map((a) => `<option value="${esc(a.id)}" ${a.id === u.avatar ? "selected" : ""}>${esc(a.emoji)} ${esc(a.name)} (${esc(a.rarity)})</option>`).join("")}</select></div>
+        <div class="field"><label for="au-password">New password <span class="muted">(optional)</span></label><input id="au-password" name="password" type="password" minlength="6" maxlength="100" autocomplete="new-password" placeholder="Leave blank to keep current" /></div>
+      </div>
+      <label class="check-row"><input type="checkbox" name="nudgesEnabled" ${u.nudgesEnabled ? "checked" : ""} /><span><strong>Allow nudges</strong><small>Whether group members can nudge this user.</small></span></label>
+      <p class="muted small">Saving a new password signs this user out on all devices. Admin usernames can't be changed and admin accounts can't be deleted.</p>
+      <p class="form-error" data-form-error></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-action="admin-user-signout" data-id="${u.id}" data-name="${esc(u.username)}">Sign out all</button>
+        ${u.role === "admin" ? "" : `<button type="button" class="btn btn-danger-soft" data-action="admin-delete-user" data-id="${u.id}" data-name="${esc(u.username)}">Delete user</button>`}
+        <button type="submit" class="btn btn-primary">Save changes</button>
+      </div>
+    </form>
+    <div class="traffic-section">
+      <h4>Groups</h4>
+      ${groupsHtml || '<p class="muted small">Not in any group.</p>'}
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" data-action="admin-users-back">← All users</button>
+      <button type="button" class="btn btn-ghost" data-action="close-modal">Close</button>
+    </div>`);
+}
+
+async function submitAdminEditUser(form) {
+  const id = Number(form.dataset.id);
+  const fd = new FormData(form);
+  const body = {
+    username: String(fd.get("username") || "").trim(),
+    displayName: String(fd.get("displayName") || "").trim(),
+    category: String(fd.get("category") || "general"),
+    coins: Number(fd.get("coins")),
+    avatar: String(fd.get("avatar") || ""),
+    nudgesEnabled: fd.get("nudgesEnabled") === "on",
+  };
+  const password = String(fd.get("password") || "");
+  if (password) body.password = password;
+  const btn = form.querySelector('button[type="submit"]');
+  setBusy(btn, true);
+  try {
+    const data = await api(`/api/admin/users/${id}`, { method: "PATCH", body });
+    const isSelf = state.user && state.user.id === id;
+    if (isSelf) {
+      state.user = { ...state.user, ...data.user };
+      await onRoute();
+    }
+    let msg = "User updated";
+    if (data.sessionsRevoked) msg += ` · ${data.sessionsRevoked} session${data.sessionsRevoked === 1 ? "" : "s"} signed out`;
+    toast(msg, "success");
+    await openAdminUser(id);
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+async function adminUserSignOut(userId) {
+  const data = await api(`/api/admin/users/${userId}`, { method: "PATCH", body: { signOutAll: true } });
+  const n = data.sessionsRevoked || 0;
+  toast(`Signed out ${n} session${n === 1 ? "" : "s"}`, "success");
+  await openAdminUser(userId);
+}
+
+async function adminDeleteUser(userId) {
+  await api(`/api/users/${userId}`, { method: "DELETE" });
+  toast("User deleted", "success");
+  await openAdminUsers();
+}
+
 function memberRowHtml(m, group) {
   let statusHtml;
   if (m.active && (m.status === "studying" || m.status === "away")) {
@@ -2698,11 +2895,17 @@ function memberRowHtml(m, group) {
         `<button class="mini-btn" data-action="report-user" data-id="${m.userId}" data-name="${esc(m.displayName)}" title="Report member">Report</button>`,
       );
     }
+    if (state.user && state.user.role === "admin") {
+      btns.push(
+        `<button class="mini-btn" data-action="admin-view-user" data-id="${m.userId}" title="Site admin: manage this user">Manage</button>`,
+      );
+    }
     if (btns.length) manageHtml = `<div class="member-actions">${btns.join("")}</div>`;
   }
+  const adminAttr = adminUserAttrs(m.userId);
   return `<li class="member-row ${m.isSelf ? "me" : ""}">
     ${avSpan(m.displayName, m.avatar, "member-avatar")}
-    <div class="member-info">
+    <div class="member-info${adminAttr ? " admin-clickable" : ""}"${adminAttr ? `${adminAttr} title="Site admin: manage this user"` : ""}>
       <p class="member-name">${esc(m.displayName)}${m.isSelf ? ' <span class="tag">You</span>' : ""}${m.role === "owner" ? ' <span class="tag owner">Owner</span>' : m.role === "admin" ? ' <span class="tag admin">Admin</span>' : ""}</p>
       ${statusHtml}
     </div>
@@ -2904,7 +3107,8 @@ function drawRank(data, day, cat) {
 function podiumHtml(r) {
   const medal = r.rank === 1 ? "🥇" : r.rank === 2 ? "🥈" : "🥉";
   const av = avBody(r.displayName, r.avatar);
-  return `<div class="podium-item place-${r.rank} ${r.isMe ? "me" : ""}">
+  const adminAttr = adminUserAttrs(r.userId);
+  return `<div class="podium-item place-${r.rank} ${r.isMe ? "me" : ""}${adminAttr ? " admin-clickable" : ""}"${adminAttr ? `${adminAttr} title="Site admin: manage this user"` : ""}>
     <div class="podium-avatar${av.emoji ? " av-emoji" : ""}" style="background:${av.bg}"${av.av ? ` title="${esc(av.av.name)}"` : ""}>
       ${av.html}
       ${r.rank === 1 ? '<span class="crown" aria-hidden="true">👑</span>' : ""}
@@ -2919,7 +3123,8 @@ function podiumHtml(r) {
 }
 
 function rankRowHtml(r) {
-  return `<div class="rank-row ${r.isMe ? "me" : ""}">
+  const adminAttr = adminUserAttrs(r.userId);
+  return `<div class="rank-row ${r.isMe ? "me" : ""}${adminAttr ? " admin-clickable" : ""}"${adminAttr ? `${adminAttr} title="Site admin: manage this user"` : ""}>
     <span class="rank-num">${r.rank}</span>
     ${avSpan(r.displayName, r.avatar, "member-avatar sm")}
     <div class="rank-info">
@@ -2950,7 +3155,7 @@ function openAccountModal() {
     <div class="account-wallet">
       <span class="wallet-coins"><b data-coin-count>${u.coins || 0}</b> coin${(u.coins || 0) === 1 ? "" : "s"} · 1 ad = 1 coin</span>
       <button type="button" class="btn btn-soft btn-sm" data-action="open-shop">Avatar studio →</button>
-      ${u.role === "admin" ? '<button type="button" class="btn btn-danger-soft btn-sm" data-action="open-admin-reports">🛡 Review reports</button><button type="button" class="btn btn-soft btn-sm" data-action="open-analytics">📊 Traffic</button>' : ""}
+      ${u.role === "admin" ? '<button type="button" class="btn btn-soft btn-sm" data-action="open-admin-users">👥 Users</button><button type="button" class="btn btn-danger-soft btn-sm" data-action="open-admin-reports">🛡 Review reports</button><button type="button" class="btn btn-soft btn-sm" data-action="open-analytics">📊 Traffic</button>' : ""}
     </div>
     <form data-form="update-account" novalidate>
       <div class="field"><label for="acc-name">Display name</label><input id="acc-name" name="displayName" maxlength="30" value="${esc(u.displayName)}" required /></div>
@@ -3211,6 +3416,49 @@ async function handleAction(action, el, event) {
     case "report-message":
       openReportModal("message", el.dataset.msg, `${el.dataset.name || "member"}'s message`);
       break;
+    case "open-admin-users":
+      await openAdminUsers();
+      break;
+    case "admin-view-user":
+      await openAdminUser(Number(el.dataset.id));
+      break;
+    case "admin-users-back":
+      await openAdminUsers();
+      break;
+    case "open-admin-blocklist":
+      await openAdminBlocklist();
+      break;
+    case "admin-unblock":
+      el.disabled = true;
+      await adminUnblock(el.dataset.name || "");
+      break;
+    case "admin-user-signout":
+      openConfirmModal({
+        title: `Sign out ${el.dataset.name || "this user"} everywhere?`,
+        message: "All active sessions for this user will be revoked. They'll need to log in again.",
+        confirmLabel: "Sign out all",
+        action: "confirm-admin-user-signout",
+        attrs: { id: el.dataset.id, name: el.dataset.name || "" },
+        danger: false,
+      });
+      break;
+    case "confirm-admin-user-signout":
+      el.disabled = true;
+      await adminUserSignOut(Number(el.dataset.id));
+      break;
+    case "admin-delete-user":
+      openConfirmModal({
+        title: `Delete ${el.dataset.name || "this user"}?`,
+        message: "This permanently deletes the account, their groups, study history, coins and chats. This can't be undone.",
+        confirmLabel: "Delete user",
+        action: "confirm-admin-delete-user",
+        attrs: { id: el.dataset.id, name: el.dataset.name || "" },
+      });
+      break;
+    case "confirm-admin-delete-user":
+      el.disabled = true;
+      await adminDeleteUser(Number(el.dataset.id));
+      break;
     case "open-admin-reports":
       await openAdminReports();
       break;
@@ -3278,6 +3526,15 @@ async function handleFormSubmit(form) {
         break;
       case "report-form":
         await submitReportForm(form);
+        break;
+      case "admin-user-search":
+        await openAdminUsers(String(new FormData(form).get("q") || "").trim());
+        break;
+      case "admin-edit-user":
+        await submitAdminEditUser(form);
+        break;
+      case "admin-blocklist-add":
+        await submitAdminBlocklistAdd(form);
         break;
       case "update-account":
         await submitAccountForm(form);
